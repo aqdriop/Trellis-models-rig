@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TRELLIS + Auto-Rigging · Cuaderno de Google Colab</title>
-  <meta name="description" content="Descarga el cuaderno de Google Colab que convierte una imagen en un modelo 3D con Microsoft TRELLIS y exporta un GLB con esqueleto y pesos de skinning mediante Blender.">
+  <meta name="description" content="Descarga el paquete completo de Google Colab para generar modelos 3D texturizados con TRELLIS y probar auto-rigging UniRig sin servidor Gradio público.">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#4f46e5">
   <meta property="og:type" content="website">
   <meta property="og:title" content="TRELLIS + Auto-Rigging · Cuaderno de Google Colab">
-  <meta property="og:description" content="De una imagen a un modelo 3D con esqueleto, en Google Colab. Descarga el ZIP del cuaderno.">
+  <meta property="og:description" content="Genera GLB/FBX texturizados con TRELLIS y prueba UniRig desde celdas de Colab, sin servidor público.">
   <meta name="twitter:card" content="summary">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
@@ -41,16 +41,16 @@
     <section class="hero" id="top">
       <div class="container">
         <div class="hero-copy">
-          <p class="eyebrow">Google Colab · Microsoft TRELLIS · Blender</p>
-          <h1>De una imagen a un modelo 3D <span class="grad">con esqueleto</span></h1>
-          <p class="lead">Un cuaderno de Colab listo para ejecutar: genera el modelo con TRELLIS y exporta un GLB con armature y pesos de skinning usando Blender. No instalas nada en tu equipo.</p>
+          <p class="eyebrow">Google Colab · Microsoft TRELLIS · UniRig</p>
+          <h1>De una imagen a un modelo 3D <span class="grad">texturizado y exportable</span></h1>
+          <p class="lead">Paquete completo para generar GLB y FBX desde celdas de Colab. UniRig puede predecir esqueleto y pesos; si falla, se conserva la salida sin rig. No se inicia un servidor público Gradio.</p>
 
           <div class="cta">
             <a class="btn btn-primary" id="download-btn" href="downloads/trellis-autorig-colab.zip" download="trellis-autorig-colab.zip">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>
               Descargar ZIP del cuaderno
             </a>
-            <a class="btn btn-ghost" id="colab-link" href="https://colab.research.google.com/github/aqdriop/Trellis-models-rig/blob/v0.1.0/colab/TRELLIS_AutoRig_Colab.ipynb" target="_blank" rel="noopener noreferrer">
+            <a class="btn btn-ghost" id="colab-link" href="https://colab.research.google.com/github/aqdriop/Trellis-models-rig/blob/v0.2.0/colab/TRELLIS_AutoRig_Colab.ipynb" target="_blank" rel="noopener noreferrer">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M10 6H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>
               Abrir en Colab
             </a>
@@ -153,24 +153,24 @@
       <div class="container">
         <div class="section-head">
           <h2 id="h-pasos">Cuatro pasos</h2>
-          <p>Del ZIP al GLB riggeado, todo desde el navegador.</p>
+          <p>De la instalación a los archivos descargables, sin un servidor público.</p>
         </div>
         <ol class="steps">
           <li class="card">
             <h3>Descarga y descomprime</h3>
-            <p>Pulsa el botón y extrae <code>trellis-autorig-colab.zip</code>: dentro están el cuaderno y una guía (<code>LEEME.md</code>).</p>
+            <p>Pulsa el botón y extrae <code>trellis-autorig-colab.zip</code>: incluye cuaderno, instalador, dependencias, app opcional, scripts Python y configuraciones de rigging.</p>
           </li>
           <li class="card">
             <h3>Súbelo a Colab</h3>
             <p>En <strong>colab.research.google.com</strong>: <em>Archivo → Subir cuaderno</em>. O usa directamente el botón «Abrir en Colab».</p>
           </li>
           <li class="card">
-            <h3>Elige GPU y ejecuta</h3>
-            <p><em>Entorno de ejecución → Cambiar tipo → GPU</em> y «Ejecutar todas». La primera instalación puede tardar 15–25 min.</p>
+            <h3>Instala en el runtime</h3>
+            <p>Selecciona una GPU y ejecuta las celdas de instalación. La primera vez compila extensiones y descarga varios componentes.</p>
           </li>
           <li class="card">
-            <h3>Genera tu GLB</h3>
-            <p>Abre el enlace de Gradio, sube una imagen, marca <strong>Enable Auto-Rigging</strong>, pulsa <strong>Extract GLB</strong> y descárgalo.</p>
+            <h3>Genera y descarga</h3>
+            <p>Marca o desmarca <strong>Enable Auto-Rigging</strong>, sube una o varias imágenes en la celda y descarga el ZIP con los archivos que se hayan completado.</p>
           </li>
         </ol>
       </div>
@@ -186,31 +186,36 @@
           <article class="card feature">
             <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 12.5 9 5 9-5"/><path d="m3 17 9 5 9-5"/></svg></div>
             <h3>Entorno aislado</h3>
-            <p>Crea Python 3.10 con PyTorch 2.4 y CUDA 12.1 aparte. No toca el entorno de Colab, que hoy trae Python 3.13 y CUDA 13.</p>
+            <p>Crea entornos aislados para TRELLIS y UniRig, instala PyTorch/CUDA fijados y compila las extensiones que necesita la ruta seleccionada.</p>
           </article>
           <article class="card feature">
             <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg></div>
-            <h3>TRELLIS: imagen a 3D</h3>
-            <p>Usa el pipeline oficial de Microsoft TRELLIS (commit fijado) y su exportación a GLB con textura.</p>
+            <h3>TRELLIS original: imagen a 3D</h3>
+            <p>Usa el código y los pesos oficiales. TRELLIS.2-4B pide 24 GB; el TRELLIS original es la alternativa, aunque su mínimo publicado de 16 GB también supera la T4 de 15 GiB.</p>
           </article>
           <article class="card feature">
             <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="m8 16 8-8M12 12l4.3 4.3"/></svg></div>
-            <h3>Auto-rig con Blender 4.5 LTS</h3>
-            <p>Armature humanoide aproximada con pesos automáticos, exportada como GLB con skin y materiales.</p>
+            <h3>Predicción de esqueleto con UniRig</h3>
+            <p>La integración solicita los checkpoints oficiales y usa configuraciones SDPA para T4. No genera un rig aproximado si UniRig falla; el resultado sin rig se conserva.</p>
           </article>
           <article class="card feature">
             <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg></div>
-            <h3>Versiones fijadas</h3>
-            <p>Dependencias con lockfile, Blender verificado con SHA-256 y una comprobación final de GPU e importaciones antes de arrancar.</p>
+            <h3>Diagnóstico y exportación</h3>
+            <p>Detección de GPU/VRAM, reintentos limitados ante OOM y exportación GLB/FBX con Blender. La generación completa en T4 aún requiere una prueba real.</p>
           </article>
         </div>
 
         <div class="card zip-card">
           <h3>Contenido del ZIP</h3>
-          <p>Una carpeta <code>trellis-autorig-colab/</code> con dos archivos. El cuaderno descarga el resto (app, scripts, TRELLIS y Blender) desde GitHub al ejecutarse.</p>
+          <p>Una carpeta <code>trellis-autorig-colab/</code> con el código necesario del flujo y documentación. El código y los pesos oficiales de TRELLIS/UniRig se descargan de sus repositorios durante la ejecución; no se redistribuyen en este paquete.</p>
           <ul class="contents" id="zip-contents">
-            <li><code>TRELLIS_AutoRig_Colab.ipynb</code> <span class="desc">el cuaderno de Colab</span></li>
-            <li><code>LEEME.md</code> <span class="desc">guía de uso y solución de problemas</span></li>
+            <li><code>TRELLIS_AutoRig_Colab.ipynb</code> <span class="desc">cuaderno de Colab</span></li>
+            <li><code>setup_colab.sh</code> <span class="desc">instalador de entornos y extensiones</span></li>
+            <li><code>requirements-colab.lock</code> <span class="desc">dependencias TRELLIS fijadas</span></li>
+            <li><code>app.py</code> <span class="desc">interfaz local opcional</span></li>
+            <li><code>generate_colab.py</code> <span class="desc">generación por lotes, exportación y ZIP</span></li>
+            <li><code>rig_unirig.py</code> <span class="desc">orquestación del rigging</span></li>
+            <li><code>LEEME.md</code> <span class="desc">guía y límites conocidos</span></li>
           </ul>
         </div>
       </div>
@@ -226,18 +231,18 @@
           <div class="card">
             <h3>Necesitas</h3>
             <ul class="checks">
-              <li><strong>Una cuenta de Google</strong> para usar Colab.</li>
-              <li><strong>Una GPU NVIDIA con unos 16 GB.</strong> La T4 gratuita (15 GB) va justa; L4, A100 o H100 van mejor.</li>
-              <li><strong>Paciencia la primera vez:</strong> 15–25 minutos de instalación, más la descarga de los pesos del modelo.</li>
+              <li><strong>Una cuenta de Google</strong> y una GPU NVIDIA asignada por Colab.</li>
+              <li><strong>VRAM suficiente:</strong> TRELLIS original publica 16 GB como mínimo. La T4 gratuita (~15 GiB) queda por debajo y puede producir CUDA OOM.</li>
+              <li><strong>Almacenamiento y tiempo:</strong> el instalador compila extensiones y el primer rig puede descargar checkpoints de varios GB.</li>
             </ul>
           </div>
           <div class="card">
             <h3>Ten en cuenta</h3>
             <ul class="cautions">
-              <li><strong>GPU Blackwell («G4») no compatible</strong> con PyTorch 2.4 / CUDA 12.1.</li>
-              <li><strong>El rig es una plantilla geométrica</strong>, no detecta articulaciones: es un punto de partida para personajes verticales.</li>
-              <li><strong>El enlace público de Gradio</strong> lo puede usar cualquiera que lo tenga mientras la app esté activa.</li>
-              <li><strong>Colab es efímero:</strong> descarga el GLB antes de parar la sesión.</li>
+              <li><strong>TRELLIS.2-4B no cabe en T4</strong> según su requisito publicado de 24 GB; se selecciona TRELLIS original.</li>
+              <li><strong>UniRig es experimental aquí:</strong> no se ha validado una inferencia completa ni la disponibilidad de todos los checkpoints en una sesión Colab real.</li>
+              <li><strong>No hay servidor público Gradio</strong> en el flujo del cuaderno; la app Gradio del ZIP es opcional para uso local.</li>
+              <li><strong>Colab es efímero:</strong> descarga el ZIP de resultados antes de cerrar la sesión.</li>
             </ul>
           </div>
         </div>
@@ -267,7 +272,7 @@
             <div><dt>Actualizado</dt><dd id="fact-updated">—</dd></div>
           </dl>
           <p class="alt-links">En Linux o macOS: <code>shasum -a 256 trellis-autorig-colab.zip</code> · En Windows: <code>certutil -hashfile trellis-autorig-colab.zip SHA256</code></p>
-          <p class="alt-links"><a id="release-link" href="https://github.com/aqdriop/Trellis-models-rig/raw/v0.1.0/portal/downloads/trellis-autorig-colab.zip" rel="noopener">Descargar el mismo ZIP desde GitHub</a></p>
+          <p class="alt-links"><a id="release-link" href="https://github.com/aqdriop/Trellis-models-rig/raw/v0.2.0/portal/downloads/trellis-autorig-colab.zip" rel="noopener">Descargar el mismo ZIP desde GitHub</a></p>
         </div>
       </div>
     </section>
@@ -275,7 +280,7 @@
 
   <footer class="site-footer">
     <div class="container">
-      <p>Capa de integración TRELLIS + auto-rigging para Colab. TRELLIS es un proyecto de Microsoft y Blender es una marca de la Blender Foundation; este portal no está afiliado a ellos y no redistribuye su código ni sus pesos.</p>
+      <p>Integración independiente para Colab. Microsoft TRELLIS y UniRig pertenecen a sus respectivos autores; este portal no está afiliado a ellos ni redistribuye sus pesos.</p>
       <ul aria-label="Enlaces">
         <li><a href="https://github.com/aqdriop/Trellis-models-rig" rel="noopener">Repositorio</a></li>
         <li><a href="https://github.com/aqdriop/Trellis-models-rig/releases" rel="noopener">Releases</a></li>

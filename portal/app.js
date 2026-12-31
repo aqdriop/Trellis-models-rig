@@ -5,8 +5,18 @@
 
   var MANIFEST_URL = 'downloads/manifest.json';
   var DESCRIPTIONS = {
-    'TRELLIS_AutoRig_Colab.ipynb': 'el cuaderno de Colab',
-    'LEEME.md': 'guía de uso y solución de problemas'
+    'TRELLIS_AutoRig_Colab.ipynb': 'cuaderno de Colab',
+    'LEEME.md': 'guía de uso y límites conocidos',
+    'README.md': 'documentación técnica',
+    'app.py': 'interfaz Gradio local opcional',
+    'rigging.py': 'wrappers Python de UniRig y Blender',
+    'setup_colab.sh': 'instalador reproducible',
+    'requirements-colab.in': 'entrada de dependencias TRELLIS',
+    'requirements-colab.lock': 'dependencias TRELLIS fijadas',
+    'requirements-unirig.txt': 'dependencias Python de UniRig',
+    'generate_colab.py': 'generación por lotes y ZIP',
+    'rig_unirig.py': 'predicción y merge UniRig',
+    'export_fbx.py': 'exportación FBX con Blender'
   };
 
   function byId(id) {

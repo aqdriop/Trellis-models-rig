@@ -1,0 +1,29 @@
+mode: predict
+debug: False
+experiment_name: trellis_colab_t4_skeleton
+resume_from_checkpoint: experiments/skeleton/articulation-xl_quantization_256/model.ckpt
+
+components:
+  data: trellis_colab_t4_data
+  tokenizer: tokenizer_parts_articulationxl_256
+  transform: inference_ar_transform
+  model: trellis_colab_t4_ar
+  system: ar_inference_articulationxl
+  data_name: raw_data.npz
+
+writer:
+  __target__: ar
+  output_dir: ~
+  add_num: False
+  repeat: 1
+  export_npz: predict_skeleton
+  export_obj: skeleton
+  export_fbx: skeleton
+
+trainer:
+  max_epochs: 1
+  num_nodes: 1
+  devices: 1
+  precision: 16-mixed
+  accelerator: gpu
+  strategy: auto

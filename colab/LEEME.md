@@ -1,53 +1,49 @@
-# TRELLIS + Auto-Rigging · Cuaderno de Google Colab
+# Guía del paquete de TRELLIS y UniRig para Colab
 
-Este ZIP contiene el cuaderno de Colab que convierte una imagen en un modelo 3D con
-[Microsoft TRELLIS](https://github.com/microsoft/TRELLIS) y, opcionalmente, exporta un **GLB con
-esqueleto (armature) y pesos de skinning** generados con Blender.
+Este ZIP contiene las fuentes necesarias para ejecutar el cuaderno: notebook, instalador, requisitos, app opcional, wrappers Python, scripts de generación/rigging/FBX y configuraciones T4. **No es solo el cuaderno y esta guía.** Los pesos no se redistribuyen; se descargan de Microsoft TRELLIS y VAST-AI/UniRig durante el uso.
 
-| Archivo | Para qué sirve |
-| --- | --- |
-| `TRELLIS_AutoRig_Colab.ipynb` | El cuaderno de Colab. |
-| `LEEME.md` | Esta guía. |
+## Inicio rápido
 
-No hace falta nada más: el cuaderno descarga desde GitHub la app Gradio, los scripts de instalación,
-TRELLIS y Blender.
+1. Abre `TRELLIS_AutoRig_Colab.ipynb` en Google Colab.
+2. Selecciona un runtime con GPU NVIDIA.
+3. Ejecuta las celdas 1 y 2 una vez. El repositorio se clona en `/content/Trellis-models-rig`, y el código oficial TRELLIS en `/content/TRELLIS`.
+4. En la celda 3 marca o desmarca **Enable Auto-Rigging**, sube una o varias imágenes y descarga el ZIP final.
+5. Para procesar otra tanda durante la misma sesión, repite solo la celda 3: no reinstala paquetes.
 
-## Cómo usarlo
+El cuaderno usa procesos locales dentro de Colab y descarga los archivos con `google.colab.files`. **No lanza Gradio, un túnel ni un servidor público.** `app.py` se incluye como interfaz Gradio opcional para uso local y no es necesario para el flujo del cuaderno.
 
-1. Descomprime el ZIP.
-2. Entra en <https://colab.research.google.com> → **Archivo → Subir cuaderno** y elige
-   `TRELLIS_AutoRig_Colab.ipynb`. (También puedes subirlo a Google Drive y abrirlo desde allí con
-   *Google Colaboratory*.)
-3. **Entorno de ejecución → Cambiar tipo de entorno de ejecución →** acelerador por hardware **GPU**.
-4. **Entorno de ejecución → Ejecutar todas**. La primera vez puede tardar entre 15 y 25 minutos.
-5. Cuando el paso 3 muestre un enlace `https://….gradio.live`, ábrelo: sube una imagen, pulsa
-   **Generate 3D**, marca **Enable Auto-Rigging**, pulsa **Extract GLB** y descarga el resultado con
-   **Download GLB**.
+## Elección del modelo
 
-## Requisitos y límites
+- TRELLIS.2-4B requiere oficialmente al menos 24 GB de VRAM; se descarta para una Tesla T4.
+- TRELLIS original publica un mínimo de 16 GB. Una T4 suele informar unos 15 GiB, por lo que queda por debajo del requisito; la generación se intenta en modo conservador pero no está garantizada.
+- UniRig se ejecuta en un entorno separado. Se desactivan los kernels Flash no compatibles con T4 y se usa SDPA de PyTorch. Los checkpoints se descargan bajo demanda con el helper oficial de UniRig.
 
-- **GPU NVIDIA con unos 16 GB**: una T4 (15 GB) va justa; una L4, A100 o H100 va mejor. Las GPU
-  Blackwell (runtime «G4» de Colab) no son compatibles con PyTorch 2.4 / CUDA 12.1.
-- El cuaderno **no modifica el entorno de Colab**: crea uno aparte (Python 3.10, PyTorch 2.4,
-  CUDA 12.1), porque el actual de Colab (Python 3.13, CUDA 13, numpy 2) no es compatible con TRELLIS.
-- Colab es efímero: si la sesión caduca hay que repetir la instalación, y los modelos generados se
-  pierden al cerrarla. Descarga el GLB antes de parar.
-- **El rig es una plantilla humanoide aproximada**, no un detector de articulaciones: pensado como
-  punto de partida para personajes más o menos verticales.
-- El enlace público de Gradio lo puede usar cualquiera que lo tenga mientras la app esté en marcha.
+No se ha completado una prueba end-to-end en Colab/T4, ni se ha confirmado desde esta sesión la disponibilidad de ambos checkpoints. Si falta el checkpoint de skinning o una dependencia CUDA, se conserva el GLB sin rig y se muestran los registros. No se crea un esqueleto aproximado como fallback.
 
-## Si algo falla
+## Contenido del ZIP
 
-La instalación se apoya en versiones fijadas (PyTorch 2.4.0, CUDA 12.1, Blender 4.5 LTS, commits de
-TRELLIS y de las extensiones), pero Colab cambia su entorno con frecuencia. Si una fase falla, el
-cuaderno muestra las últimas líneas del registro; el registro completo está en
-`/content/setup_logs/`. Abre un *issue* en el repositorio adjuntándolo.
+- `TRELLIS_AutoRig_Colab.ipynb`, `LEEME.md`, `README.md`
+- `colab/setup_colab.sh`, `colab/requirements-colab.in`, `colab/requirements-colab.lock`, `colab/requirements-unirig.txt`
+- `colab/compat/flash_attn/` (fallback limitado de `MHA` sobre PyTorch SDPA para UniRig; no es FlashAttention general)
+- `colab/unirig_configs/` (configuraciones ajustadas para el runtime T4)
+- `app.py`, `rigging.py`, `requirements.txt`
+- `scripts/generate_colab.py`, `scripts/rig_unirig.py`, `scripts/export_fbx.py`, `scripts/auto_rig_glb.py`, `scripts/build_colab_zip.py`
 
-## Más información
+## Resultados
 
-- Repositorio: <https://github.com/aqdriop/Trellis-models-rig>
-- TRELLIS: <https://github.com/microsoft/TRELLIS>
-- Blender: <https://www.blender.org>
+- `*_trellis.glb`: malla texturizada sin rig.
+- `*_rigged.glb` y `*_rigged.fbx`: solo cuando UniRig predice y combina correctamente esqueleto y pesos.
+- `*_static.fbx`: sin esqueleto si se desactiva Auto-Rigging o si UniRig falla.
+- `manifest.json`: estado de cada entrada y archivos verificados.
 
-Por defecto el cuaderno usa la versión del repositorio indicada en `REPO_REF` (paso 1). Cámbiala a
-`main` para probar el código más reciente.
+El GLB conserva el material texturizado de TRELLIS. El exportador FBX de Blender intenta empaquetar imágenes, aunque la compatibilidad de texturas depende del material y del importador de destino. No se promete compatibilidad validada con Roblox Studio; comprueba el rig, escala, ejes, jerarquía y materiales en Blender antes de publicarlo.
+
+## Rutas y registros
+
+- Proyecto de integración: `/content/Trellis-models-rig`
+- Código TRELLIS: `/content/TRELLIS`
+- Logs de instalación: `/content/setup_logs`
+- Resultados: `/content/trellis-results`
+- Intermedios/logs UniRig de una ejecución fallida: `/content/trellis-rig-work`
+
+La memoria y los discos de Colab son temporales. Guarda el ZIP descargado fuera de la sesión. Consulta `README.md` para detalles técnicos y pruebas locales.

@@ -1,0 +1,27 @@
+# Dependencias de inferencia del commit oficial UniRig fijado en setup_colab.sh.
+# Se excluyen torch/torchvision (instalados como cu121), torch-scatter/torch-cluster
+# (ruedas PyG específicas), y flash_attn (no compatible con la T4; se usa el fallback SDPA).
+# wandb se conserva porque el run.py oficial importa WandbLogger al iniciar,
+# aunque esta configuración no abre una sesión ni envía métricas.
+numpy==1.26.4
+python-box==7.3.2
+transformers==4.51.3
+einops==0.8.1
+omegaconf==2.3.0
+pytorch-lightning==2.5.1
+lightning==2.5.1
+addict==2.4.0
+timm==1.0.15
+fast-simplification==0.1.12
+bpy==4.2.0
+trimesh==4.6.8
+open3d==0.19.0
+pyrender==0.1.45
+huggingface-hub==0.30.2
+wandb==0.19.9
+psutil==6.1.1
+spconv-cu120==2.3.6
+opencv-python-headless==4.11.0.86
+scipy==1.15.3
+Pillow==11.3.0
+PyYAML==6.0.3

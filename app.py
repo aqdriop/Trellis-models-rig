@@ -1,4 +1,4 @@
-"""Gradio frontend for Microsoft TRELLIS with optional Blender auto-rigging.
+"""Interfaz Gradio opcional para Microsoft TRELLIS, UniRig y exportación FBX con Blender.
 
 This app expects the official TRELLIS checkout and its CUDA dependencies to be
 installed separately. Set TRELLIS_ROOT if the checkout is not the current
@@ -20,7 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, Optional, Tuple
 
-from rigging import AutoRigError, auto_rig_glb
+from rigging import AutoRigError, auto_rig_glb, export_fbx
 
 
 MAX_SEED = 2**31 - 1
@@ -221,19 +221,31 @@ def build_demo(runtime: Dict[str, Any]):
             glb.export(str(source_path))
 
             if enable_auto_rigging:
-                output_path = work_dir / "sample_rigged.glb"
+                glb_path = work_dir / "sample_rigged.glb"
                 try:
-                    auto_rig_glb(source_path, output_path)
+                    auto_rig_glb(source_path, glb_path)
                 except AutoRigError as exc:
-                    raise gr.Error(f"No se pudo completar el auto-rigging: {exc}") from exc
+                    raise gr.Error(
+                        "UniRig no pudo completar el rig. La fuente sin rig se conserva en la sesión; "
+                        "desmarca Enable Auto-Rigging y vuelve a pulsar Extract GLB para descargarla. "
+                        f"Detalle: {exc}"
+                    ) from exc
             else:
-                output_path = source_path
+                glb_path = source_path
 
-            return str(output_path), str(output_path)
+            fbx_path = work_dir / ("sample_rigged.fbx" if enable_auto_rigging else "sample_static.fbx")
+            try:
+                export_fbx(glb_path, fbx_path)
+            except AutoRigError as exc:
+                raise gr.Error(
+                    f"Se creó el GLB, pero Blender no pudo exportar FBX: {exc}. Archivo GLB: {glb_path}"
+                ) from exc
+
+            return str(glb_path), str(glb_path), str(fbx_path)
         except gr.Error:
             raise
         except Exception as exc:
-            raise gr.Error(f"No se pudo exportar el modelo a GLB: {exc}") from exc
+            raise gr.Error(f"No se pudo exportar el modelo a GLB/FBX: {exc}") from exc
         finally:
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
@@ -243,9 +255,9 @@ def build_demo(runtime: Dict[str, Any]):
             """
             ## Imagen a 3D con [TRELLIS](https://github.com/microsoft/TRELLIS)
 
-            Sube una imagen y genera el modelo. Al extraer el GLB puedes activar
-            **Enable Auto-Rigging** para añadir una armature y pesos de skinning
-            mediante Blender en modo headless.
+            Sube una imagen y genera el modelo. Al exportar puedes activar
+            **Enable Auto-Rigging** para predecir esqueleto y pesos de skinning
+            con UniRig. Blender se utiliza para convertir el GLB final a FBX.
             """
         )
         with gr.Row():
@@ -288,8 +300,8 @@ def build_demo(runtime: Dict[str, Any]):
                         label="Enable Auto-Rigging",
                         value=False,
                         info=(
-                            "Añade una armature humanoide aproximada con pesos de Blender. "
-                            "Requiere Blender 3.6+ instalado."
+                            "Predice esqueleto y pesos de skinning con los checkpoints oficiales UniRig. "
+                            "Requiere el entorno UniRig configurado (Python 3.11 + CUDA)."
                         ),
                     )
                 extract_glb_btn = gr.Button("Extract GLB", interactive=False)
@@ -304,6 +316,10 @@ def build_demo(runtime: Dict[str, Any]):
                 model_output = gr.Model3D(label="GLB exportado", height=360)
                 download_glb = gr.DownloadButton(
                     label="Download GLB",
+                    interactive=False,
+                )
+                download_fbx = gr.DownloadButton(
+                    label="Download FBX",
                     interactive=False,
                 )
 
@@ -335,14 +351,14 @@ def build_demo(runtime: Dict[str, Any]):
         extract_glb_btn.click(
             extract_glb,
             inputs=[model_state, mesh_simplify, texture_size, enable_auto_rigging],
-            outputs=[model_output, download_glb],
+            outputs=[model_output, download_glb, download_fbx],
         ).then(
-            lambda: gr.update(interactive=True),
-            outputs=[download_glb],
+            lambda: (gr.update(interactive=True), gr.update(interactive=True)),
+            outputs=[download_glb, download_fbx],
         )
         model_output.clear(
-            lambda: gr.update(interactive=False),
-            outputs=[download_glb],
+            lambda: (gr.update(interactive=False), gr.update(interactive=False)),
+            outputs=[download_glb, download_fbx],
         )
 
     return demo
