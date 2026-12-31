@@ -25,20 +25,19 @@ class PublishedBundleTests(unittest.TestCase):
         with zipfile.ZipFile(build.ZIP_PATH) as archive:
             self.assertIsNone(archive.testzip())
             names = archive.namelist()
-        self.assertEqual(
-            sorted(names),
-            sorted([NAME + "/", NAME + "/LEEME.md", NAME + "/TRELLIS_AutoRig_Colab.ipynb"]),
-        )
+        expected = [NAME + "/"] + [NAME + "/" + arcname for _source, arcname in build.SOURCES]
+        self.assertEqual(sorted(names), sorted(expected))
         for name in names:  # protección frente a «zip slip»
             self.assertFalse(name.startswith("/") or ".." in Path(name).parts, name)
 
-    def test_zip_has_the_notebook_and_the_guide_verbatim(self):
+    def test_zip_contains_every_declared_project_file_verbatim(self):
         with zipfile.ZipFile(build.ZIP_PATH) as archive:
-            self.assertEqual(
-                archive.read(NAME + "/TRELLIS_AutoRig_Colab.ipynb"),
-                (COLAB_DIR / "TRELLIS_AutoRig_Colab.ipynb").read_bytes(),
-            )
-            self.assertEqual(archive.read(NAME + "/LEEME.md"), (COLAB_DIR / "LEEME.md").read_bytes())
+            for source_rel, arcname in build.SOURCES:
+                with self.subTest(source=source_rel):
+                    self.assertEqual(
+                        archive.read(NAME + "/" + arcname),
+                        (build.REPO_ROOT / source_rel).read_bytes(),
+                    )
 
     def test_entries_have_fixed_dates_and_portable_permissions(self):
         with zipfile.ZipFile(build.ZIP_PATH) as archive:

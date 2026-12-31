@@ -24,7 +24,7 @@ from typing import Dict, List, Optional, Tuple
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # --- Versión del paquete -------------------------------------------------------------------
-BUNDLE_VERSION = "0.1.0"
+BUNDLE_VERSION = "0.2.0"
 BUNDLE_DATE = (2026, 10, 4)  # año, mes, día: también fecha fija de las entradas del ZIP
 
 # --- Nombres y rutas -----------------------------------------------------------------------
@@ -41,6 +41,27 @@ NOTEBOOK_REL = "colab/TRELLIS_AutoRig_Colab.ipynb"
 SOURCES = (
     (NOTEBOOK_REL, "TRELLIS_AutoRig_Colab.ipynb"),
     ("colab/LEEME.md", "LEEME.md"),
+    ("README.md", "README.md"),
+    ("requirements.txt", "requirements.txt"),
+    ("app.py", "app.py"),
+    ("rigging.py", "rigging.py"),
+    ("colab/setup_colab.sh", "colab/setup_colab.sh"),
+    ("colab/requirements-colab.in", "colab/requirements-colab.in"),
+    ("colab/requirements-colab.lock", "colab/requirements-colab.lock"),
+    ("colab/requirements-unirig.txt", "colab/requirements-unirig.txt"),
+    ("colab/compat/flash_attn/__init__.py", "colab/compat/flash_attn/__init__.py"),
+    ("colab/compat/flash_attn/modules/__init__.py", "colab/compat/flash_attn/modules/__init__.py"),
+    ("colab/compat/flash_attn/modules/mha.py", "colab/compat/flash_attn/modules/mha.py"),
+    ("colab/unirig_configs/data_t4.yaml", "colab/unirig_configs/data_t4.yaml"),
+    ("colab/unirig_configs/model_t4_ar.yaml", "colab/unirig_configs/model_t4_ar.yaml"),
+    ("colab/unirig_configs/model_t4_skin.yaml", "colab/unirig_configs/model_t4_skin.yaml"),
+    ("colab/unirig_configs/task_t4_skeleton.yaml", "colab/unirig_configs/task_t4_skeleton.yaml"),
+    ("colab/unirig_configs/task_t4_skin.yaml", "colab/unirig_configs/task_t4_skin.yaml"),
+    ("scripts/generate_colab.py", "scripts/generate_colab.py"),
+    ("scripts/rig_unirig.py", "scripts/rig_unirig.py"),
+    ("scripts/export_fbx.py", "scripts/export_fbx.py"),
+    ("scripts/auto_rig_glb.py", "scripts/auto_rig_glb.py"),
+    ("scripts/build_colab_zip.py", "scripts/build_colab_zip.py"),
 )
 
 

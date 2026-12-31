@@ -1,7 +1,4 @@
-"""Pruebas del cuaderno de Colab: estructura y ejecución de sus celdas con un Colab simulado.
-
-No usan red, GPU ni Blender: el repositorio remoto, `nvidia-smi`, `app.py` e IPython son falsos.
-"""
+"""Pruebas estructurales y de ejecución simulada del cuaderno Colab (sin red/GPU/Gradio)."""
 
 import ast
 import contextlib
@@ -61,8 +58,12 @@ class NotebookStructureTests(unittest.TestCase):
             self.assertEqual(cell["outputs"], [], cell["id"])
             self.assertIsNone(cell["execution_count"], cell["id"])
 
-    def test_requests_a_gpu_runtime(self):
+    def test_requests_a_gpu_runtime_and_describes_t4_limits(self):
         self.assertEqual(self.notebook["metadata"]["accelerator"], "GPU")
+        text = "\n".join(source_of(cell) for cell in self.cells if cell["cell_type"] == "markdown")
+        self.assertIn("24 GB", text)
+        self.assertIn("16 GB", text)
+        self.assertIn("no puede garantizar", text)
 
     def test_pinned_version_matches_the_bundle_version(self):
         build.validate_notebook(NOTEBOOK.read_bytes())
@@ -75,11 +76,18 @@ class NotebookStructureTests(unittest.TestCase):
         paths = set(re.findall(r"`(colab/[\w./-]+)`", text))
         self.assertIn("colab/setup_colab.sh", paths)
         self.assertIn("colab/requirements-colab.lock", paths)
+        self.assertIn("colab/requirements-unirig.txt", paths)
         for rel in paths:
             self.assertTrue((SETUP_SCRIPT.parents[1] / rel).is_file(), rel)
-        self.assertIn(SETUP_SCRIPT.name, source_of(cell_by_id("instalar")))
 
-    def test_numbered_titles_match_what_the_setup_script_tells_the_user(self):
+    def test_has_exact_checkbox_text_and_no_public_gradio_flow(self):
+        code = "\n".join(source_of(cell) for cell in self.cells if cell["cell_type"] == "code")
+        self.assertIn('description="Enable Auto-Rigging"', code)
+        self.assertNotIn("gradio.live", code.lower())
+        self.assertNotIn("share=true", code.lower())
+        self.assertIn("google.colab", code)
+
+    def test_numbered_titles_match_setup_instructions(self):
         titles = [
             line
             for cell in self.cells
@@ -90,26 +98,17 @@ class NotebookStructureTests(unittest.TestCase):
         self.assertEqual(len(titles), 3)
         self.assertTrue(titles[0].startswith("#@title 1 ·"))
         self.assertTrue(titles[1].startswith("#@title 2 ·"))
-        self.assertTrue(titles[2].startswith("#@title 3 · Iniciar la aplicación"))
-        self.assertIn("3 · Iniciar la aplicación", SETUP_SCRIPT.read_text(encoding="utf-8"))
+        self.assertTrue(titles[2].startswith("#@title 3 ·"))
+        self.assertIn("Generar modelos", SETUP_SCRIPT.read_text(encoding="utf-8"))
 
 
 FAKE_SETUP = """#!/usr/bin/env bash
 set -euo pipefail
 echo "instalacion falsa; work=${TRELLIS_COLAB_WORK}"
 cat > "${TRELLIS_COLAB_WORK}/trellis_colab_env.sh" <<EOF
-export PATH="__STUBS__:\\$PATH"
 export FAKE_ENV_LOADED=yes
 EOF
 """
-
-FAKE_APP = """import os
-print("Running on local URL:  http://0.0.0.0:7860", flush=True)
-print("FAKE_ENV_LOADED=" + os.environ.get("FAKE_ENV_LOADED", ""), flush=True)
-print("Running on public URL: https://abc123def.gradio.live", flush=True)
-"""
-
-WORK_LINE = 'WORK = Path("/content") if Path("/content").is_dir() else Path.cwd()'
 
 
 @unittest.skipUnless(
@@ -117,7 +116,7 @@ WORK_LINE = 'WORK = Path("/content") if Path("/content").is_dir() else Path.cwd(
     "requiere Linux/macOS con git y bash",
 )
 class NotebookExecutionTests(unittest.TestCase):
-    """Ejecuta las celdas reales del cuaderno contra un Colab simulado."""
+    """Ejecuta las celdas reales contra Git, GPU y utilidades Colab simulados."""
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -135,19 +134,15 @@ class NotebookExecutionTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    # ---- escenario -------------------------------------------------------------------
     def make_stubs(self):
         smi = self.stubs / "nvidia-smi"
-        smi.write_text('#!/bin/sh\necho "GPU 0: Tesla T4 (UUID: GPU-fake)"\n', encoding="utf-8")
+        smi.write_text('#!/bin/sh\necho "Tesla T4, 15360, 7.5"\n', encoding="utf-8")
         smi.chmod(0o755)
         (self.stubs / "python").symlink_to(sys.executable)
 
     def make_origin(self):
         (self.origin / "colab").mkdir(parents=True)
-        (self.origin / "colab" / "setup_colab.sh").write_text(
-            FAKE_SETUP.replace("__STUBS__", str(self.stubs)), encoding="utf-8"
-        )
-        (self.origin / "app.py").write_text(FAKE_APP, encoding="utf-8")
+        (self.origin / "colab" / "setup_colab.sh").write_text(FAKE_SETUP, encoding="utf-8")
         env = dict(
             os.environ,
             GIT_AUTHOR_NAME="t",
@@ -161,9 +156,7 @@ class NotebookExecutionTests(unittest.TestCase):
     def cell_code(self, cell_id):
         code = source_of(cell_by_id(cell_id))
         if cell_id == "descargar-codigo":
-            # La celda real usaría /content: aquí todo ocurre en una carpeta temporal.
-            self.assertIn(WORK_LINE, code)
-            code = code.replace(WORK_LINE, "WORK = Path(%r)" % str(self.work))
+            code = code.replace('WORK = Path("/content") if Path("/content").is_dir() else Path.cwd()', "WORK = Path(%r)" % str(self.work))
             code, n_url = re.subn(r'^REPO_URL = ".*?"', "REPO_URL = %r" % str(self.origin), code, flags=re.M)
             code, n_ref = re.subn(r'^REPO_REF = ".*?"', 'REPO_REF = "v9.9.9"', code, flags=re.M)
             self.assertEqual((n_url, n_ref), (1, 1))
@@ -179,60 +172,102 @@ class NotebookExecutionTests(unittest.TestCase):
         self.run_cell("descargar-codigo", namespace)
         return namespace
 
-    # ---- pruebas ----------------------------------------------------------------------
-    def test_download_install_and_launch_cells_run_in_order(self):
+    def test_download_cell_checks_gpu_and_clones_project(self):
         namespace = {"__name__": "__main__"}
         out = io.StringIO()
-
         self.run_cell("descargar-codigo", namespace, out)
-        repo_dir = namespace["REPO_DIR"]
-        self.assertTrue((repo_dir / "app.py").is_file())
+        self.assertTrue((namespace["REPO_DIR"] / "colab" / "setup_colab.sh").is_file())
+        self.assertIn("Tesla T4", out.getvalue())
         self.assertIn("Código listo:", out.getvalue())
-
-        self.run_cell("instalar", namespace, out)
-        self.assertTrue(namespace["ENV_FILE"].is_file())
-        self.assertIn("instalacion falsa", out.getvalue())
-        self.assertIn("Instalación terminada en", out.getvalue())
-
-        displayed = []
-        fake_display = types.ModuleType("IPython.display")
-        fake_display.HTML = lambda html: ("HTML", html)
-        fake_display.display = displayed.append
-        fake_ipython = types.ModuleType("IPython")
-        fake_ipython.display = fake_display
-        with mock.patch.dict(sys.modules, {"IPython": fake_ipython, "IPython.display": fake_display}):
-            self.run_cell("iniciar-app", namespace, out)
-
-        self.assertIn("FAKE_ENV_LOADED=yes", out.getvalue())
-        self.assertIn("Running on public URL", out.getvalue())
-        self.assertEqual(len(displayed), 1)
-        self.assertIn("https://abc123def.gradio.live", displayed[0][1])
 
     def test_download_cell_requires_a_gpu(self):
         namespace = {"__name__": "__main__"}
         with mock.patch("shutil.which", return_value=None):
-            with self.assertRaisesRegex(RuntimeError, "No hay GPU"):
+            with self.assertRaisesRegex(RuntimeError, "No se detectó nvidia-smi"):
                 self.run_cell("descargar-codigo", namespace)
 
-    def test_rerunning_the_download_cell_resets_the_checkout(self):
+    def test_rerunning_download_resets_only_checkout(self):
         namespace = self.prepared_namespace()
         edited = namespace["REPO_DIR"] / "app.py"
         edited.write_text("# editado por el usuario\n", encoding="utf-8")
         self.run_cell("descargar-codigo", namespace)
-        self.assertNotIn("editado por el usuario", edited.read_text(encoding="utf-8"))
+        self.assertFalse(edited.exists())
+        self.assertTrue(namespace["REPO_DIR"].is_dir())
 
-    def test_launch_cell_requires_the_install_step(self):
+    def test_install_cell_runs_in_order_and_checks_env_marker(self):
         namespace = self.prepared_namespace()
-        fake_display = types.ModuleType("IPython.display")
-        fake_display.HTML = str
-        fake_display.display = print
-        fake_ipython = types.ModuleType("IPython")
-        fake_ipython.display = fake_display
-        with mock.patch.dict(sys.modules, {"IPython": fake_ipython, "IPython.display": fake_display}):
-            with self.assertRaisesRegex(RuntimeError, "Falta el entorno"):
-                self.run_cell("iniciar-app", namespace)
+        out = io.StringIO()
+        self.run_cell("instalar", namespace, out)
+        self.assertTrue(namespace["ENV_FILE"].is_file())
+        self.assertIn("instalacion falsa", out.getvalue())
+        self.assertIn("no hay servidor público", out.getvalue().lower())
 
-    def test_run_streams_output_and_reports_the_exit_code(self):
+    def test_generate_cell_uploads_many_images_and_downloads_zip_without_gradio(self):
+        namespace = self.prepared_namespace()
+        self.run_cell("instalar", namespace)
+        modules, downloaded = self.fake_colab_modules()
+        run_calls = []
+
+        def fake_run(command, cwd=None, env=None, on_output=None):
+            run_calls.append((command, cwd, env))
+            shell_parts = __import__("shlex").split(command[2])
+            output_dir = Path(shell_parts[shell_parts.index("--output-dir") + 1])
+            archive = output_dir.parent / (output_dir.name + ".zip")
+            archive.write_bytes(b"simulated result zip")
+            print("generación simulada")
+
+        namespace["run"] = fake_run
+        with mock.patch.dict(sys.modules, modules):
+            self.run_cell("generar", namespace)
+        self.assertEqual(namespace["auto_rig_checkbox"].description, "Enable Auto-Rigging")
+        self.assertEqual(len(namespace["input_paths"]), 2)
+        self.assertTrue(namespace["zip_path"].is_file())
+        self.assertEqual(downloaded, [namespace["zip_path"]])
+        self.assertEqual(len(run_calls), 1)
+        self.assertIn("--auto-rig", run_calls[0][0][2])
+        self.assertIn("generate_colab.py", run_calls[0][0][2])
+        self.assertNotIn("app.py", run_calls[0][0][2])
+
+    def test_generate_cell_requires_installation(self):
+        namespace = self.prepared_namespace()
+        modules, _downloaded = self.fake_colab_modules()
+        with mock.patch.dict(sys.modules, modules):
+            with self.assertRaisesRegex(RuntimeError, "Falta el entorno instalado"):
+                self.run_cell("generar", namespace)
+
+    @staticmethod
+    def fake_colab_modules():
+        class Checkbox:
+            def __init__(self, value, description, indent=False):
+                self.value = value
+                self.description = description
+
+        widget_module = types.ModuleType("ipywidgets")
+        widget_module.Checkbox = Checkbox
+        ipy_display = types.ModuleType("IPython.display")
+        ipy_display.display = lambda widget: None
+        ipython = types.ModuleType("IPython")
+        ipython.display = ipy_display
+
+        google = types.ModuleType("google")
+        colab = types.ModuleType("google.colab")
+        uploaded = {"personaje.png": b"png bytes", "objeto.jpg": b"jpg bytes"}
+        files_module = types.SimpleNamespace(upload=lambda: uploaded, download=lambda path: downloads.append(Path(path)))
+        downloads = []
+        colab.files = files_module
+        google.colab = colab
+        return (
+            {
+                "IPython": ipython,
+                "IPython.display": ipy_display,
+                "ipywidgets": widget_module,
+                "google": google,
+                "google.colab": colab,
+            },
+            downloads,
+        )
+
+    def test_run_streams_output_and_reports_exit_code(self):
         namespace = self.prepared_namespace()
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -253,16 +288,13 @@ class NotebookExecutionTests(unittest.TestCase):
         pids = []
 
         def interrupt_after_first_output(text):
-            pids.extend(int(n) for n in re.findall(r"^(\d+)$", text, re.M))
+            pids.extend(int(number) for number in re.findall(r"^(\d+)$", text, re.M))
             raise KeyboardInterrupt
 
         started = time.time()
         with contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(KeyboardInterrupt):
-                namespace["run"](
-                    ["bash", "-c", "echo $$; sleep 60 & wait"],
-                    on_output=interrupt_after_first_output,
-                )
+                namespace["run"](["bash", "-c", "echo $$; sleep 60 & wait"], on_output=interrupt_after_first_output)
         self.assertLess(time.time() - started, 15)
         self.assertEqual(len(pids), 1)
         time.sleep(0.2)
