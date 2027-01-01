@@ -26,6 +26,16 @@ def fake_torch():
 
 
 class GenerateColabTests(unittest.TestCase):
+    def test_quality_profiles_set_distinct_memory_quality_parameters(self):
+        fast = generate_colab.resolve_quality_profile("rapido")
+        balanced = generate_colab.resolve_quality_profile("equilibrado")
+        high = generate_colab.resolve_quality_profile("alta_calidad")
+        self.assertEqual(fast, {"steps": 8, "texture_size": 512, "simplify": 0.75})
+        self.assertEqual(balanced, {"steps": 12, "texture_size": 1024, "simplify": 0.95})
+        self.assertEqual(high, {"steps": 16, "texture_size": 2048, "simplify": 0.99})
+        with self.assertRaisesRegex(ValueError, "profile debe ser"):
+            generate_colab.resolve_quality_profile("ultra")
+
     def test_only_official_original_trellis_model_is_allowed(self):
         with tempfile.TemporaryDirectory() as temp:
             with self.assertRaisesRegex(ValueError, "TRELLIS.2-4B"):
@@ -82,6 +92,31 @@ class GenerateColabTests(unittest.TestCase):
         self.assertEqual(result["mesh"], ["mesh"])
         self.assertEqual(pipeline.steps, [12, 8])
         self.assertEqual(pipeline.moves, ["cpu", "cuda"])
+
+    def test_high_quality_oom_retry_lowers_steps_without_changing_profile_contract(self):
+        class Pipeline:
+            def __init__(self):
+                self.steps = []
+
+            def preprocess_image(self, image):
+                return image
+
+            def run(self, image, **kwargs):
+                steps = kwargs["sparse_structure_sampler_params"]["steps"]
+                self.steps.append(steps)
+                if len(self.steps) == 1:
+                    raise CudaOOM("out of memory")
+                return {"mesh": ["mesh"], "gaussian": ["gaussian"]}
+
+            def cpu(self):
+                pass
+
+            def cuda(self):
+                pass
+
+        pipeline = Pipeline()
+        generate_colab._run_pipeline(pipeline, object(), seed=1, torch=fake_torch(), name="high", steps=16)
+        self.assertEqual(pipeline.steps, [16, 10])
 
     def test_texture_export_retries_once_at_512_after_oom(self):
         calls = []

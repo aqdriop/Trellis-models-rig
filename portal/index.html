@@ -43,14 +43,14 @@
         <div class="hero-copy">
           <p class="eyebrow">Google Colab · Microsoft TRELLIS · UniRig</p>
           <h1>De una imagen a un modelo 3D <span class="grad">texturizado y exportable</span></h1>
-          <p class="lead">Paquete completo para generar GLB y FBX desde celdas de Colab. UniRig puede predecir esqueleto y pesos; si falla, se conserva la salida sin rig. No se inicia un servidor público Gradio.</p>
+          <p class="lead">Paquete de Colab v0.3.0 para generar GLB/FBX, elegir perfiles de calidad y usar UniRig tanto con TRELLIS como con modelos GLB/FBX existentes en una celda independiente. El rig es genérico, no R15. No se inicia un servidor público Gradio.</p>
 
           <div class="cta">
             <a class="btn btn-primary" id="download-btn" href="downloads/trellis-autorig-colab.zip" download="trellis-autorig-colab.zip">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>
               Descargar ZIP del cuaderno
             </a>
-            <a class="btn btn-ghost" id="colab-link" href="https://colab.research.google.com/github/aqdriop/Trellis-models-rig/blob/v0.2.0/colab/TRELLIS_AutoRig_Colab.ipynb" target="_blank" rel="noopener noreferrer">
+            <a class="btn btn-ghost" id="colab-link" href="https://colab.research.google.com/github/aqdriop/Trellis-models-rig/blob/v0.3.0/colab/TRELLIS_AutoRig_Colab.ipynb" target="_blank" rel="noopener noreferrer">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M10 6H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>
               Abrir en Colab
             </a>
@@ -170,7 +170,7 @@
           </li>
           <li class="card">
             <h3>Genera y descarga</h3>
-            <p>Marca o desmarca <strong>Enable Auto-Rigging</strong>, sube una o varias imágenes en la celda y descarga el ZIP con los archivos que se hayan completado.</p>
+            <p>En la celda de generación, marca o desmarca <strong>Enable Auto-Rigging</strong>, sube imágenes y elige perfil. Otra celda permite riggear GLB/FBX existentes sin instalar TRELLIS si eliges el modo UniRig.</p>
           </li>
         </ol>
       </div>
@@ -186,7 +186,7 @@
           <article class="card feature">
             <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 12.5 9 5 9-5"/><path d="m3 17 9 5 9-5"/></svg></div>
             <h3>Entorno aislado</h3>
-            <p>Crea entornos aislados para TRELLIS y UniRig, instala PyTorch/CUDA fijados y compila las extensiones que necesita la ruta seleccionada.</p>
+            <p>Crea entornos aislados para TRELLIS y UniRig, instala PyTorch/CUDA fijados y Kaolin 0.17.0 dentro del Python TRELLIS. El modo UniRig evita instalar TRELLIS.</p>
           </article>
           <article class="card feature">
             <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg></div>
@@ -197,6 +197,16 @@
             <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="m8 16 8-8M12 12l4.3 4.3"/></svg></div>
             <h3>Predicción de esqueleto con UniRig</h3>
             <p>La integración solicita los checkpoints oficiales y usa configuraciones SDPA para T4. No genera un rig aproximado si UniRig falla; el resultado sin rig se conserva.</p>
+          </article>
+          <article class="card feature">
+            <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14v16H5zM8 8h8M8 12h5M8 16h8"/><path d="m15 11 2 2 3-4"/></svg></div>
+            <h3>Rigging independiente de modelos existentes</h3>
+            <p>Sube GLB o FBX a una celda que usa solo UniRig y Blender. No carga TRELLIS; conserva una salida sin rig y muestra errores si fallan checkpoints o skinning.</p>
+          </article>
+          <article class="card feature">
+            <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19V5m0 14h16M7 15l4-4 3 2 5-7"/><circle cx="7" cy="15" r="1"/><circle cx="11" cy="11" r="1"/></svg></div>
+            <h3>Perfiles y caché opcional</h3>
+            <p>Rápido, Equilibrado y Alta calidad ajustan pasos, textura y simplificación. La caché y los resultados pueden persistir en Google Drive; los entornos del runtime siguen siendo temporales.</p>
           </article>
           <article class="card feature">
             <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg></div>
@@ -241,8 +251,10 @@
             <ul class="cautions">
               <li><strong>TRELLIS.2-4B no cabe en T4</strong> según su requisito publicado de 24 GB; se selecciona TRELLIS original.</li>
               <li><strong>UniRig es experimental aquí:</strong> no se ha validado una inferencia completa ni la disponibilidad de todos los checkpoints en una sesión Colab real.</li>
+              <li><strong>Roblox Studio:</strong> el perfil de FBX no retargetea el esqueleto genérico a R15 ni certifica compatibilidad; revisa importación y deformación.</li>
+              <li><strong>Alta calidad puede agotar la T4:</strong> no incluye un restaurador facial dedicado y una textura grande no inventa detalles.</li>
               <li><strong>No hay servidor público Gradio</strong> en el flujo del cuaderno; la app Gradio del ZIP es opcional para uso local.</li>
-              <li><strong>Colab es efímero:</strong> descarga el ZIP de resultados antes de cerrar la sesión.</li>
+              <li><strong>Colab es efímero:</strong> Drive puede guardar cachés/resultados, pero no el runtime ni sus entornos virtuales.</li>
             </ul>
           </div>
         </div>
@@ -272,7 +284,7 @@
             <div><dt>Actualizado</dt><dd id="fact-updated">—</dd></div>
           </dl>
           <p class="alt-links">En Linux o macOS: <code>shasum -a 256 trellis-autorig-colab.zip</code> · En Windows: <code>certutil -hashfile trellis-autorig-colab.zip SHA256</code></p>
-          <p class="alt-links"><a id="release-link" href="https://github.com/aqdriop/Trellis-models-rig/raw/v0.2.0/portal/downloads/trellis-autorig-colab.zip" rel="noopener">Descargar el mismo ZIP desde GitHub</a></p>
+          <p class="alt-links"><a id="release-link" href="https://github.com/aqdriop/Trellis-models-rig/raw/v0.3.0/portal/downloads/trellis-autorig-colab.zip" rel="noopener">Descargar el mismo ZIP desde GitHub</a></p>
         </div>
       </div>
     </section>

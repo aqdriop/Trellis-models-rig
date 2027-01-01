@@ -5,6 +5,7 @@ import io
 import json
 import os
 import struct
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,6 +27,8 @@ RIGGED_DOCUMENT = {
     "skins": [{"joints": [0]}],
     "nodes": [{"mesh": 0, "skin": 0}],
     "meshes": [{"primitives": [{"attributes": {"JOINTS_0": 0, "WEIGHTS_0": 1}}]}],
+    "images": [{"uri": "texture.png"}],
+    "textures": [{"source": 0}],
 }
 
 
@@ -40,9 +43,10 @@ class UniRigRunnerTests(unittest.TestCase):
         self.unirig_root = self.root / "UniRig"
         self.unirig_root.mkdir()
         (self.unirig_root / "run.py").write_text("# repo marker\n", encoding="utf-8")
-        self.python = self.root / "python"
-        self.python.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        self.python.chmod(0o755)
+        self.venv = self.root / "unirig-venv"
+        (self.venv / "bin").mkdir(parents=True)
+        self.python = self.venv / "bin" / "python"
+        self.python.symlink_to(sys.executable)
 
     def env(self):
         return {
@@ -80,11 +84,53 @@ class UniRigRunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(UniRigRunError, "JOINTS_0/WEIGHTS_0"):
             runner.validate_rigged_glb(no_weights)
 
-    def test_runs_official_skeleton_skin_and_merge_commands(self):
+    def test_texture_validation_fails_if_merge_drops_source_images(self):
+        untextured = self.root / "untextured.glb"
+        document = dict(RIGGED_DOCUMENT)
+        document.pop("images")
+        document.pop("textures")
+        write_glb(untextured, document)
+        with self.assertRaisesRegex(UniRigRunError, "no conserva imágenes/texturas"):
+            runner.validate_rigged_glb(untextured, require_texture=True)
+
+    def test_accepts_fbx_and_stages_neighbor_texture_files(self):
+        source = self.root / "existing model.fbx"
+        source.write_bytes(b"fbx bytes")
+        texture_dir = self.root / "textures"
+        texture_dir.mkdir()
+        texture = texture_dir / "body.png"
+        texture.write_bytes(b"png bytes")
         calls = []
 
         def fake_stream(command, *, cwd, env, log_path):
             calls.append([str(part) for part in command])
+            joined = " ".join(str(part) for part in command)
+            if "generate_skeleton.sh" in joined:
+                self.make_intermediate(command, b"skeleton fbx")
+            elif "generate_skin.sh" in joined:
+                self.make_intermediate(command, b"skinned fbx")
+            elif "src.inference.merge" in joined:
+                self.make_intermediate(command, b"rigged glb")
+
+        with mock.patch.dict(os.environ, self.env(), clear=True):
+            with mock.patch.object(runner, "_stream_command", side_effect=fake_stream):
+                result = rig_glb(source, self.destination, keep_work=True)
+        self.assertEqual(runner.validate_rigged_glb(result)["textures"], [{"source": 0}])
+        jobs = list((self.root / "work").glob("unirig-*"))
+        self.assertEqual(len(jobs), 1)
+        self.assertTrue((jobs[0] / "input" / "model.fbx").is_symlink())
+        self.assertEqual((jobs[0] / "input" / "textures").resolve(), texture_dir.resolve())
+        skeleton_call = next(call for call in calls if "generate_skeleton.sh" in " ".join(call))
+        self.assertEqual(Path(skeleton_call[skeleton_call.index("--input") + 1]).suffix, ".fbx")
+        self.assertEqual(Path(skeleton_call[skeleton_call.index("--input") + 1]).stem, "model")
+
+    def test_runs_official_skeleton_skin_and_merge_commands_in_venv_python(self):
+        calls = []
+        environments = []
+
+        def fake_stream(command, *, cwd, env, log_path):
+            calls.append([str(part) for part in command])
+            environments.append(dict(env))
             joined = " ".join(str(part) for part in command)
             if "generate_skeleton.sh" in joined:
                 self.make_intermediate(command, b"skeleton fbx")
@@ -100,9 +146,15 @@ class UniRigRunnerTests(unittest.TestCase):
                     result = rig_glb(self.source, self.destination)
         self.assertEqual(result, self.destination.resolve())
         self.assertEqual(runner.validate_rigged_glb(result)["skins"][0]["joints"], [0])
-        self.assertEqual(len(calls), 4)  # checkpoints, skeleton, skinning, merge
-        self.assertIn("experiments/skeleton/articulation-xl_quantization_256/model.ckpt", calls[0][-1])
-        self.assertIn("experiments/skin/articulation-xl/model.ckpt", calls[0][-1])
+        self.assertEqual(len(calls), 5)  # entorno, checkpoints, skeleton, skinning, merge
+        for index in (0, 1, 4):
+            self.assertEqual(calls[index][0], str(self.python))
+        for environment in environments:
+            self.assertEqual(environment["UNIRIG_PYTHON"], str(self.python))
+            self.assertEqual(environment["VIRTUAL_ENV"], str(self.venv))
+            self.assertEqual(environment["PATH"].split(os.pathsep)[0], str(self.python.parent))
+        self.assertIn("experiments/skeleton/articulation-xl_quantization_256/model.ckpt", calls[1][-1])
+        self.assertIn("experiments/skin/articulation-xl/model.ckpt", calls[1][-1])
         skeleton_call = next(call for call in calls if "generate_skeleton.sh" in " ".join(call))
         skin_call = next(call for call in calls if "generate_skin.sh" in " ".join(call))
         self.assertEqual(Path(skeleton_call[skeleton_call.index("--input") + 1]).stem,
@@ -134,12 +186,12 @@ class UniRigRunnerTests(unittest.TestCase):
         self.assertFalse(self.destination.exists())
         jobs = list((self.root / "work").glob("unirig-*"))
         self.assertEqual(len(jobs), 1)
-        self.assertTrue((jobs[0] / "model.glb").is_file())
+        self.assertTrue((jobs[0] / "input" / "model.glb").is_file())
         self.assertIn(str(jobs[0]), stdout.getvalue())
 
     def test_rejects_missing_setup_and_non_glb_input(self):
         with mock.patch.dict(os.environ, self.env(), clear=True):
-            with self.assertRaisesRegex(UniRigRunError, "debe ser un archivo \.glb"):
+            with self.assertRaisesRegex(UniRigRunError, "debe ser un GLB o FBX existente"):
                 rig_glb(self.root / "missing.obj", self.destination)
             with self.assertRaisesRegex(UniRigRunError, "No se encontró el Python"):
                 rig_glb(self.source, self.destination, unirig_python=self.root / "missing-python")

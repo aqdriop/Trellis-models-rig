@@ -36,16 +36,12 @@ class UniRigRunError(RuntimeError):
     """Error accionable de preparación o inferencia de UniRig."""
 
 
-def _tail(path: Path, lines: int = 45) -> str:
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return ""
-    return "\n".join(text[-lines:])
+def _absolute_preserving_symlinks(path: str | Path) -> Path:
+    """Normaliza `..` sin seguir el enlace de Python de un entorno virtual."""
+    return Path(os.path.abspath(os.path.expandvars(os.path.expanduser(str(path)))))
 
 
-def validate_rigged_glb(path: str | Path) -> dict:
-    """Comprueba que un GLB exportado contiene skins, joints y atributos JOINTS/WEIGHTS."""
+def _read_glb_document(path: str | Path) -> dict:
     source = Path(path)
     try:
         with source.open("rb") as handle:
@@ -61,14 +57,38 @@ def validate_rigged_glb(path: str | Path) -> dict:
             chunk_length, chunk_type = struct.unpack("<I4s", chunk_header)
             if chunk_type != b"JSON" or chunk_length > declared_length - 20:
                 raise UniRigRunError("El GLB no contiene un chunk JSON válido.")
-            document = json.loads(handle.read(chunk_length).decode("utf-8").rstrip(" "))
+            payload = handle.read(chunk_length)
+            if len(payload) != chunk_length:
+                raise UniRigRunError("GLB truncado: el chunk JSON está incompleto.")
+            document = json.loads(payload.decode("utf-8").rstrip(" "))
             if not isinstance(document, dict):
                 raise UniRigRunError("El chunk JSON del GLB no es un objeto glTF.")
+            return document
     except UniRigRunError:
         raise
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, struct.error) as exc:
-        raise UniRigRunError(f"No se pudo leer el GLB riggeado: {exc}") from exc
+        raise UniRigRunError(f"No se pudo leer el GLB: {exc}") from exc
 
+
+def _source_has_textures(path: Path) -> bool:
+    if path.suffix.lower() == ".glb":
+        try:
+            document = _read_glb_document(path)
+        except UniRigRunError:
+            return False  # UniRig reportará el formato real al importar el modelo.
+        return bool(document.get("textures") or document.get("images"))
+    texture_suffixes = {".png", ".jpg", ".jpeg", ".tga", ".bmp", ".webp", ".tif", ".tiff"}
+    try:
+        return any(item.is_file() and item.suffix.lower() in texture_suffixes for item in path.parent.rglob("*"))
+    except OSError:
+        return False
+
+
+def validate_rigged_glb(path: str | Path, *, require_texture: bool = False) -> dict:
+    """Comprueba skinning glTF y, si se solicita, que sobrevivan sus texturas."""
+    document = _read_glb_document(path)
+    if require_texture and not (document.get("textures") or document.get("images")):
+        raise UniRigRunError("La entrada tenía texturas, pero el GLB riggeado no conserva imágenes/texturas glTF.")
     skins = document.get("skins") or []
     meshes = document.get("meshes") or []
     nodes = document.get("nodes") or []
@@ -199,10 +219,11 @@ def rig_glb(
     source = Path(input_path).expanduser().resolve()
     destination = Path(output_path).expanduser().resolve()
     root = Path(unirig_root or os.environ.get("UNIRIG_ROOT", "/content/UniRig")).expanduser().resolve()
-    python = Path(unirig_python or os.environ.get("UNIRIG_PYTHON", root.parent / "unirig-venv" / "bin" / "python")).expanduser().resolve()
+    python_value = unirig_python or os.environ.get("UNIRIG_PYTHON") or root.parent / "unirig-venv" / "bin" / "python"
+    python = _absolute_preserving_symlinks(python_value)
 
-    if not source.is_file() or source.suffix.lower() != ".glb":
-        raise UniRigRunError(f"La entrada debe ser un archivo .glb existente: {source}")
+    if not source.is_file() or source.suffix.lower() not in {".glb", ".fbx"}:
+        raise UniRigRunError(f"La entrada debe ser un GLB o FBX existente: {source}")
     if destination.suffix.lower() != ".glb" or source == destination:
         raise UniRigRunError("La salida debe ser un archivo .glb distinto del original.")
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -210,27 +231,45 @@ def rig_glb(
     _check_environment(python, root)
     _install_configs(root)
 
-    # La copia a una carpeta temporal con nombre corto evita espacios y colisiones
-    # de archivos intermedios cuando se procesan varias entradas en secuencia.
+    # Las rutas de entrada/salida de los scripts oficiales se acortan para evitar
+    # espacios. En FBX se crean enlaces a los sidecar originales para que Blender
+    # siga encontrando texturas relativas sin duplicar los archivos en Colab.
     work_parent = Path(os.environ.get("TRELLIS_RIG_WORK", "/content/trellis-rig-work"))
     work_parent.mkdir(parents=True, exist_ok=True)
     job_dir = Path(tempfile.mkdtemp(prefix="unirig-", dir=str(work_parent)))
-    # UniRig guarda predict_skeleton.npz bajo la raíz del nombre del archivo de
-    # entrada. Mantener el mismo stem entre GLB y FBX permite que la fase skin
-    # encuentre ese NPZ tras recibir el FBX del esqueleto.
-    job_input = job_dir / "model.glb"
-    skeleton_fbx = job_dir / "model.fbx"
-    skin_fbx = job_dir / "model_skin.fbx"
+    input_dir = job_dir / "input"
+    skeleton_dir = job_dir / "skeleton"
+    skin_dir = job_dir / "skin"
+    input_dir.mkdir()
+    skeleton_dir.mkdir()
+    skin_dir.mkdir()
+    input_suffix = source.suffix.lower()
+    job_input = input_dir / ("model" + input_suffix)
+    skeleton_fbx = skeleton_dir / "model.fbx"
+    skin_fbx = skin_dir / "model_skin.fbx"
     log_dir = job_dir / "logs"
 
     preserve_work = bool(keep_work)
     try:
-        shutil.copy2(source, job_input)
+        if input_suffix == ".fbx":
+            for sidecar in source.parent.iterdir():
+                if sidecar == source:
+                    continue
+                link = input_dir / sidecar.name
+                try:
+                    link.symlink_to(sidecar, target_is_directory=sidecar.is_dir())
+                except FileExistsError:
+                    pass
+            job_input.symlink_to(source)
+        else:
+            shutil.copy2(source, job_input)
         env = os.environ.copy()
         existing_pythonpath = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = os.pathsep.join(
             part for part in (str(COMPAT_DIR), str(root), existing_pythonpath) if part
         )
+        env["UNIRIG_PYTHON"] = str(python)
+        env["VIRTUAL_ENV"] = str(python.parent.parent)
         env["PATH"] = os.pathsep.join((str(python.parent), env.get("PATH", "")))
         env["PYTHONUNBUFFERED"] = "1"
         env["TOKENIZERS_PARALLELISM"] = "false"
@@ -239,8 +278,27 @@ def rig_glb(
         env["UNIRIG_PYTHON"] = str(python)
         env["OMP_NUM_THREADS"] = env.get("OMP_NUM_THREADS", "4")
 
+        # Impide que un enlace /bin/python se resuelva a otro intérprete y falle
+        # después por paquetes ausentes (por ejemplo huggingface_hub).
+        _stream_command(
+            [
+                str(python),
+                "-c",
+                (
+                    "import os, sys, huggingface_hub; "
+                    "expected=os.path.abspath(os.path.dirname(os.path.dirname(os.environ['UNIRIG_PYTHON']))); "
+                    "actual=os.path.abspath(sys.prefix); "
+                    "print('UniRig Python:', sys.executable, '| prefix:', sys.prefix, '| huggingface_hub:', huggingface_hub.__version__); "
+                    "assert actual == expected, f'Python fuera de unirig-venv: {actual} != {expected}'"
+                ),
+            ],
+            cwd=root,
+            env=env,
+            log_path=log_dir / "environment.log",
+        )
+
         # Descarga/verifica los dos checkpoints oficiales antes de normalizar la malla.
-        # UniRig los mantiene en su caché HF; no se guardan dentro del ZIP del proyecto.
+        # UniRig los mantiene en la caché HF seleccionada por HF_HOME.
         _stream_command(
             [
                 str(python),
@@ -333,7 +391,7 @@ def rig_glb(
                 "El paso merge de UniRig terminó sin crear un GLB riggeado verificable. "
                 "No se ha generado un rig aproximado."
             )
-        validate_rigged_glb(destination)
+        validate_rigged_glb(destination, require_texture=_source_has_textures(source))
         return destination
     except Exception:
         destination.unlink(missing_ok=True)
@@ -348,7 +406,7 @@ def rig_glb(
 
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", required=True, help="GLB texturizado de TRELLIS")
+    parser.add_argument("--input", required=True, help="Modelo existente GLB o FBX, con texturas si las tiene")
     parser.add_argument("--output", required=True, help="GLB con esqueleto y skinning")
     parser.add_argument("--unirig-root", default=None)
     parser.add_argument("--unirig-python", default=None)

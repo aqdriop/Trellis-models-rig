@@ -1,49 +1,55 @@
-# Guía del paquete de TRELLIS y UniRig para Colab
+# Guía de Colab v0.3.0 · TRELLIS + UniRig
 
-Este ZIP contiene las fuentes necesarias para ejecutar el cuaderno: notebook, instalador, requisitos, app opcional, wrappers Python, scripts de generación/rigging/FBX y configuraciones T4. **No es solo el cuaderno y esta guía.** Los pesos no se redistribuyen; se descargan de Microsoft TRELLIS y VAST-AI/UniRig durante el uso.
+## Antes de ejecutar
 
-## Inicio rápido
+Abre `TRELLIS_AutoRig_Colab.ipynb` en Google Colab y asigna una GPU NVIDIA. El paquete usa el TRELLIS original. Microsoft publica 16 GB de VRAM como mínimo y una Tesla T4 gratuita de 14,56 GiB queda por debajo; aunque el usuario reportó una generación T4 exitosa con v0.2.0, cualquier nueva sesión puede sufrir OOM. TRELLIS.2-4B, que publica 24 GB como mínimo, no es el modelo seleccionado.
 
-1. Abre `TRELLIS_AutoRig_Colab.ipynb` en Google Colab.
-2. Selecciona un runtime con GPU NVIDIA.
-3. Ejecuta las celdas 1 y 2 una vez. El repositorio se clona en `/content/Trellis-models-rig`, y el código oficial TRELLIS en `/content/TRELLIS`.
-4. En la celda 3 marca o desmarca **Enable Auto-Rigging**, sube una o varias imágenes y descarga el ZIP final.
-5. Para procesar otra tanda durante la misma sesión, repite solo la celda 3: no reinstala paquetes.
+No hace falta API de pago, suscripción ni servidor público Gradio. La interfaz Gradio se conserva solo para uso local opcional.
 
-El cuaderno usa procesos locales dentro de Colab y descarga los archivos con `google.colab.files`. **No lanza Gradio, un túnel ni un servidor público.** `app.py` se incluye como interfaz Gradio opcional para uso local y no es necesario para el flujo del cuaderno.
+## Persistir cache y resultados en Drive
 
-## Elección del modelo
+En la celda 1 activa `PERSIST_TO_DRIVE` y pulsa Autorizar cuando Colab lo pida. Puedes cambiar `DRIVE_FOLDER`. Se monta `MyDrive/Trellis-models-rig` (o la carpeta escogida) y se crean `cache/` y `results/`.
 
-- TRELLIS.2-4B requiere oficialmente al menos 24 GB de VRAM; se descarta para una Tesla T4.
-- TRELLIS original publica un mínimo de 16 GB. Una T4 suele informar unos 15 GiB, por lo que queda por debajo del requisito; la generación se intenta en modo conservador pero no está garantizada.
-- UniRig se ejecuta en un entorno separado. Se desactivan los kernels Flash no compatibles con T4 y se usa SDPA de PyTorch. Los checkpoints se descargan bajo demanda con el helper oficial de UniRig.
+Los caches de Hugging Face, PyTorch y `uv`, incluidos checkpoints solicitados por UniRig, se redirigen bajo `cache/`. Generaciones y archivos ZIP permanecen bajo `results/`. Sin Drive, se usan rutas temporales bajo `/content` y se borran al reiniciar el runtime.
 
-No se ha completado una prueba end-to-end en Colab/T4, ni se ha confirmado desde esta sesión la disponibilidad de ambos checkpoints. Si falta el checkpoint de skinning o una dependencia CUDA, se conserva el GLB sin rig y se muestran los registros. No se crea un esqueleto aproximado como fallback.
+Drive no conserva el proceso ni los entornos virtuales; `/content/trellis-venv`, `/content/unirig-venv`, Blender y los checkouts vuelven a requerir preparación al iniciar una sesión nueva. La caché puede reducir descargas, pero guarda varios GB y puede llenarse.
 
-## Contenido del ZIP
+## Instalar el modo adecuado
 
-- `TRELLIS_AutoRig_Colab.ipynb`, `LEEME.md`, `README.md`
-- `colab/setup_colab.sh`, `colab/requirements-colab.in`, `colab/requirements-colab.lock`, `colab/requirements-unirig.txt`
-- `colab/compat/flash_attn/` (fallback limitado de `MHA` sobre PyTorch SDPA para UniRig; no es FlashAttention general)
-- `colab/unirig_configs/` (configuraciones ajustadas para el runtime T4)
-- `app.py`, `rigging.py`, `requirements.txt`
-- `scripts/generate_colab.py`, `scripts/rig_unirig.py`, `scripts/export_fbx.py`, `scripts/auto_rig_glb.py`, `scripts/build_colab_zip.py`
+La celda 2 instala por defecto `all`:
 
-## Resultados
+- `all`: TRELLIS, UniRig y Blender.
+- `trellis`: solo generación TRELLIS y Blender.
+- `unirig`: solo UniRig y Blender; no clona, instala ni importa TRELLIS.
 
-- `*_trellis.glb`: malla texturizada sin rig.
-- `*_rigged.glb` y `*_rigged.fbx`: solo cuando UniRig predice y combina correctamente esqueleto y pesos.
-- `*_static.fbx`: sin esqueleto si se desactiva Auto-Rigging o si UniRig falla.
-- `manifest.json`: estado de cada entrada y archivos verificados.
+Kaolin 0.17.0 se instala dentro del Python de TRELLIS desde `https://nvidia-kaolin.s3.us-east-2.amazonaws.com/torch-2.4.0_cu121.html`; el instalador verifica la importación con `/content/trellis-venv/bin/python`. UniRig usa `/content/unirig-venv/bin/python`. Esta es la ruta del symlink intencional: el wrapper no la sigue con `.resolve()`. Sus subprocesses reciben `UNIRIG_PYTHON`, `VIRTUAL_ENV` y el `PATH` del venv.
 
-El GLB conserva el material texturizado de TRELLIS. El exportador FBX de Blender intenta empaquetar imágenes, aunque la compatibilidad de texturas depende del material y del importador de destino. No se promete compatibilidad validada con Roblox Studio; comprueba el rig, escala, ejes, jerarquía y materiales en Blender antes de publicarlo.
+La primera preparación descarga dependencias, compila extensiones CUDA e instala Blender; puede tardar mucho. Los mensajes y errores se escriben también en `/content/setup_logs/`.
 
-## Rutas y registros
+## Celda 3: generación desde imágenes
 
-- Proyecto de integración: `/content/Trellis-models-rig`
-- Código TRELLIS: `/content/TRELLIS`
-- Logs de instalación: `/content/setup_logs`
-- Resultados: `/content/trellis-results`
-- Intermedios/logs UniRig de una ejecución fallida: `/content/trellis-rig-work`
+Sube PNG, JPG o WEBP. Mantén la casilla **Enable Auto-Rigging** para solicitar UniRig; si el rig falla, se conserva el GLB TRELLIS o FBX estático, sin inventar una armature. Desactívala si solo quieres generación/exportación.
 
-La memoria y los discos de Colab son temporales. Guarda el ZIP descargado fuera de la sesión. Consulta `README.md` para detalles técnicos y pruebas locales.
+| Perfil | Pasos | Resolución de textura inicial | Simplificación inicial |
+|---|---:|---:|---:|
+| Rápido (`rapido`) | 8 | 512 px | 0,75 |
+| Equilibrado (`equilibrado`) | 12 | 1024 px | 0,95 |
+| Alta calidad (`alta_calidad`) | 16 | 2048 px | 0,99 |
+
+Equilibrado es un punto de partida para juegos, no una garantía de rendimiento o calidad. Alta calidad eleva pasos y resolución y conserva más geometría; puede agotar la memoria T4 y no realiza un restaurado o redibujo facial dedicado. El reintento de OOM es limitado, y puede reducir pasos o resolución a 512 px. Revisa el manifest para saber lo que se usó realmente.
+
+El perfil `roblox` configura el FBX, reduce polígonos según el ratio elegido (0,9 por defecto) y escala a la altura indicada (5,5 unidades Blender por defecto). La opción `SMOOTH_NORMALS` afecta solo normales de sombreado: no altera las coordenadas de vértices. No repara geometría ni mejora facciones.
+
+## Celda 4: rigging independiente
+
+Carga GLB/FBX ya modelados y selecciona `standard` o `roblox`. Esta celda comprueba el Python 3.11 de UniRig, CUDA, `huggingface_hub`, el checkout y Blender. Si no están disponibles, ejecuta `setup_colab.sh --mode unirig` y **no instala TRELLIS**.
+
+Para FBX, añade en la misma carga sus imágenes externas (mantén carpetas relativas cuando Colab las preserve). El runner stages los sidecars y los verifica en la exportación. Para GLB con skin/texturas, el control estructural comprueba skin, joints, pesos y que no desaparezca la textura; no sustituye inspección visual. UniRig puede descargar checkpoints oficiales al cache de HF. No declares una inferencia validada hasta ejecutar de verdad descarga, skeleton, skinning/merge y export en la sesión.
+
+UniRig produce un **esqueleto genérico**. El preset Roblox no reordena huesos ni retargetea a R15. Debes comprobar escala, orientación, materiales, pesos y deformación dentro de Roblox Studio; no se garantiza compatibilidad R15.
+
+## Diagnóstico / estado de validación
+
+El setup incluye preflight de entornos, import de Kaolin, `huggingface_hub`, GPU y componentes disponibles. Las pruebas unitarias verifican estas decisiones con entornos simulados. En esta entrega no se ha ejecutado aquí una T4, ni Blender real, ni descarga de checkpoints UniRig, ni la integración Roblox. Un test verde no prueba esos componentes.
+
+Descarga cada ZIP antes de cerrar Colab. Si una fase CUDA falla por OOM, prueba el perfil Rápido, baja la resolución de entrada o reinicia el runtime. Si UniRig falla, conserva la salida no riggeada y adjunta el log de `/content/setup_logs/` junto con el manifest al reportar el fallo.
