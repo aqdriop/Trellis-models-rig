@@ -1,17 +1,17 @@
 {
-  "bytes": 60431,
-  "colab_url": "https://colab.research.google.com/github/aqdriop/Trellis-models-rig/blob/v0.3.0/colab/TRELLIS_AutoRig_Colab.ipynb",
+  "bytes": 81055,
+  "colab_url": "https://colab.research.google.com/github/aqdriop/Trellis-models-rig/blob/v0.4.0/colab/TRELLIS_AutoRig_Colab.ipynb",
   "contents": [
     {
-      "bytes": 25646,
+      "bytes": 30201,
       "path": "trellis-autorig-colab/TRELLIS_AutoRig_Colab.ipynb"
     },
     {
-      "bytes": 5126,
+      "bytes": 6919,
       "path": "trellis-autorig-colab/LEEME.md"
     },
     {
-      "bytes": 8726,
+      "bytes": 7371,
       "path": "trellis-autorig-colab/README.md"
     },
     {
@@ -75,19 +75,31 @@
       "path": "trellis-autorig-colab/colab/unirig_configs/task_t4_skin.yaml"
     },
     {
-      "bytes": 20375,
+      "bytes": 32943,
       "path": "trellis-autorig-colab/scripts/generate_colab.py"
     },
     {
-      "bytes": 17885,
+      "bytes": 10078,
+      "path": "trellis-autorig-colab/scripts/finalize_colab.py"
+    },
+    {
+      "bytes": 37950,
       "path": "trellis-autorig-colab/scripts/rig_unirig.py"
     },
     {
-      "bytes": 6516,
+      "bytes": 18218,
+      "path": "trellis-autorig-colab/scripts/merge_unirig_blender.py"
+    },
+    {
+      "bytes": 4943,
+      "path": "trellis-autorig-colab/scripts/spatial_weights.py"
+    },
+    {
+      "bytes": 7601,
       "path": "trellis-autorig-colab/scripts/rig_model_colab.py"
     },
     {
-      "bytes": 7336,
+      "bytes": 11796,
       "path": "trellis-autorig-colab/scripts/export_fbx.py"
     },
     {
@@ -95,17 +107,17 @@
       "path": "trellis-autorig-colab/scripts/auto_rig_glb.py"
     },
     {
-      "bytes": 11418,
+      "bytes": 11624,
       "path": "trellis-autorig-colab/scripts/build_colab_zip.py"
     }
   ],
-  "download_url": "https://github.com/aqdriop/Trellis-models-rig/raw/v0.3.0/portal/downloads/trellis-autorig-colab.zip",
+  "download_url": "https://github.com/aqdriop/Trellis-models-rig/raw/v0.4.0/portal/downloads/trellis-autorig-colab.zip",
   "file": "trellis-autorig-colab.zip",
   "github": "https://github.com/aqdriop/Trellis-models-rig",
   "name": "trellis-autorig-colab",
-  "release_url": "https://github.com/aqdriop/Trellis-models-rig/releases/tag/v0.3.0",
-  "sha256": "2b3983b2db8cc45360d233bae112f7b377205e63e2769bd0ee51128a0b47062f",
-  "tag": "v0.3.0",
+  "release_url": "https://github.com/aqdriop/Trellis-models-rig/releases/tag/v0.4.0",
+  "sha256": "21f51b2b7aa4aef177752d7194cb070116bea50d7e26b126c7ab87f6905f7578",
+  "tag": "v0.4.0",
   "updated": "2026-10-04",
-  "version": "0.3.0"
+  "version": "0.4.0"
 }

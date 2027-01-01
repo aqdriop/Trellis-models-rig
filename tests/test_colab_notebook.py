@@ -64,7 +64,7 @@ class NotebookStructureTests(unittest.TestCase):
         self.assertIn("24 GB", text)
         self.assertIn("16 GB", text)
         self.assertIn("14,56 GiB", text)
-        self.assertIn("no se han ejecutado aquí", text)
+        self.assertIn("no se ejecutaron aquí", text.lower())
 
     def test_pinned_version_matches_the_bundle_version(self):
         build.validate_notebook(NOTEBOOK.read_bytes())
@@ -248,10 +248,14 @@ class NotebookExecutionTests(unittest.TestCase):
         self.assertEqual(len(namespace["input_paths"]), 2)
         self.assertTrue(namespace["zip_path"].is_file())
         self.assertEqual(downloaded, [namespace["zip_path"]])
-        self.assertEqual(len(run_calls), 1)
-        self.assertIn("--auto-rig", run_calls[0][0][2])
-        self.assertIn("generate_colab.py", run_calls[0][0][2])
-        self.assertNotIn("app.py", run_calls[0][0][2])
+        self.assertEqual(len(run_calls), 2)  # TRELLIS genera primero; finalizer corre UniRig/Blender después.
+        generation_command = run_calls[0][0][2]
+        finalization_command = run_calls[1][0][2]
+        self.assertIn("--generate-only", generation_command)
+        self.assertIn("generate_colab.py", generation_command)
+        self.assertIn("finalize_colab.py", finalization_command)
+        self.assertIn("--auto-rig", finalization_command)
+        self.assertNotIn("app.py", generation_command + finalization_command)
 
     def test_generate_cell_requires_installation(self):
         namespace = self.prepared_namespace()

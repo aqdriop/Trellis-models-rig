@@ -47,16 +47,31 @@ class IndependentRigCellTests(unittest.TestCase):
             Path(destination).write_bytes(b"rigged fbx")
             return Path(destination)
 
-        with mock.patch.object(runner, "auto_rig_glb", side_effect=fake_rig):
-            with mock.patch.object(runner, "export_fbx", side_effect=fake_export):
-                archive, manifest = runner.rig_batch(
-                    [self.glb, self.fbx],
-                    self.output,
-                    profile="roblox",
-                    smooth_normals=True,
-                    target_height=5.5,
-                    decimate_ratio=0.9,
-                )
+        summary = {
+            "bone_count": 1,
+            "weighted_bone_count": 1,
+            "weighted_bones": ["root"],
+            "unweighted_bones": [],
+            "unweighted_hand_or_digit_bones": [],
+            "vertex_count": 3,
+            "weighted_vertex_count": 3,
+            "zero_weight_vertex_count": 0,
+            "uv_primitive_count": 1,
+            "texture_count": 0,
+            "image_count": 0,
+            "all_vertices_weighted": True,
+        }
+        with mock.patch.object(runner, "summarize_rigged_glb", return_value=summary):
+            with mock.patch.object(runner, "auto_rig_glb", side_effect=fake_rig):
+                with mock.patch.object(runner, "export_fbx", side_effect=fake_export):
+                    archive, manifest = runner.rig_batch(
+                        [self.glb, self.fbx],
+                        self.output,
+                        profile="roblox",
+                        smooth_normals=True,
+                        target_height=5.5,
+                        decimate_ratio=0.9,
+                    )
 
         self.assertEqual(len(rig_calls), 2)
         self.assertEqual([call[0].suffix for call in rig_calls], [".glb", ".fbx"])

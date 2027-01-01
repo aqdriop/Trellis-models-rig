@@ -252,6 +252,13 @@ class SetupScriptTests(unittest.TestCase):
         self.assertIn("Instalación y comprobaciones de dependencias completadas", result.stdout)
         self.assertTrue((self.work / "trellis_colab_env.sh").is_file())
 
+    def test_unirig_skin_stage_uses_raw_data_name_and_blender_fallback_script(self):
+        source = (ROOT / "scripts" / "rig_unirig.py").read_text(encoding="utf-8")
+        self.assertIn('"--data_name",\n                "raw_data.npz"', source)
+        self.assertIn("merge_unirig_blender.py", source)
+        self.assertIn("--max-distance-ratio", source)
+        self.assertTrue((ROOT / "scripts" / "merge_unirig_blender.py").is_file())
+
     def test_unirig_mode_skips_trellis_and_does_not_create_its_venv(self):
         self.fake_nvidia_smi("Tesla T4, 15360, 7.5")
         result = self.bash(self.stub_every_phase() + "\nmain --mode unirig")

@@ -34,6 +34,17 @@ def _world_height(meshes) -> float:
     return max(point.z for point in points) - min(point.z for point in points)
 
 
+def _hierarchy_depth(obj) -> int:
+    depth = 0
+    parent = obj.parent
+    visited = set()
+    while parent is not None and parent not in visited:
+        visited.add(parent)
+        depth += 1
+        parent = parent.parent
+    return depth
+
+
 def _scale_rigged_objects(meshes, armatures, target_height: float) -> float:
     """Escala uniformemente mesh y armature en espacio mundial, sin tocar sus vértices locales."""
     height = _world_height(meshes)
@@ -42,11 +53,90 @@ def _scale_rigged_objects(meshes, armatures, target_height: float) -> float:
     factor = float(target_height) / height
     scale_matrix = Matrix.Diagonal((factor, factor, factor, 1.0))
     export_objects = meshes + armatures
-    world_matrices = {obj: obj.matrix_world.copy() for obj in export_objects}
-    for obj, matrix in world_matrices.items():
-        obj.matrix_world = scale_matrix @ matrix
+    targets = {obj: scale_matrix @ obj.matrix_world.copy() for obj in export_objects}
+    # Preserve the intended world transforms for parented meshes/armatures: move
+    # hierarchy roots first, then place children at their captured target matrices.
+    for obj in sorted(export_objects, key=_hierarchy_depth):
+        obj.matrix_world = targets[obj]
     bpy.context.view_layer.update()
     return factor
+
+
+def _scene_texture_count() -> int:
+    return sum(
+        1
+        for material in bpy.data.materials
+        if material.use_nodes
+        for node in material.node_tree.nodes
+        if node.type == "TEX_IMAGE" and node.image is not None
+    )
+
+
+def _scene_textured_material_count() -> int:
+    return sum(
+        1
+        for material in bpy.data.materials
+        if material.use_nodes and any(
+            node.type == "TEX_IMAGE" and node.image is not None
+            for node in material.node_tree.nodes
+        )
+    )
+
+
+def _verify_exported_fbx(path: Path, *, require_skin: bool, require_uv: bool, require_texture: bool) -> dict:
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.preferences.addon_enable(module="io_scene_fbx")
+    result = bpy.ops.import_scene.fbx(filepath=str(path))
+    if "FINISHED" not in result:
+        raise RuntimeError(f"No se pudo reimportar el FBX para validarlo: {result}")
+    meshes = [obj for obj in bpy.context.scene.objects if obj.type == "MESH"]
+    armatures = [obj for obj in bpy.context.scene.objects if obj.type == "ARMATURE"]
+    vertex_count = sum(len(obj.data.vertices) for obj in meshes)
+    weighted_vertices = 0
+    weighted_groups = set()
+    uv_layers = sum(len(obj.data.uv_layers) for obj in meshes)
+    bone_names = {bone.name for armature in armatures for bone in armature.data.bones}
+    for obj in meshes:
+        groups = {group.index: group.name for group in obj.vertex_groups}
+        for vertex in obj.data.vertices:
+            influences = [
+                assignment for assignment in vertex.groups
+                if assignment.weight > 1e-8 and groups.get(assignment.group) in bone_names
+            ]
+            if influences:
+                weighted_vertices += 1
+                weighted_groups.update(groups[assignment.group] for assignment in influences)
+    images = [image for image in bpy.data.images if image.source in {"FILE", "GENERATED"}]
+    materials = list(bpy.data.materials)
+    textured_material_count = _scene_textured_material_count()
+    if not meshes:
+        raise RuntimeError("El FBX reimportado no contiene geometría.")
+    if require_skin and not armatures:
+        raise RuntimeError("El FBX perdió la armature requerida.")
+    if require_skin and vertex_count != weighted_vertices:
+        raise RuntimeError(f"El FBX reimportado tiene {vertex_count - weighted_vertices} vértices sin pesos.")
+    if require_skin and not bone_names:
+        raise RuntimeError("El FBX reimportado contiene una armature vacía.")
+    if require_uv and uv_layers == 0:
+        raise RuntimeError("El FBX perdió las UV de la entrada.")
+    if require_texture and (not images or textured_material_count == 0):
+        raise RuntimeError("El FBX reimportado no conserva imágenes accesibles en un material texturizado.")
+    unweighted_bones = sorted(bone_names - weighted_groups)
+    metrics = {
+        "bone_count": len(bone_names),
+        "weighted_bone_count": len(bone_names & weighted_groups),
+        "unweighted_bones": unweighted_bones,
+        "vertex_count": vertex_count,
+        "weighted_vertex_count": weighted_vertices,
+        "zero_weight_vertex_count": vertex_count - weighted_vertices,
+        "uv_layer_count": uv_layers,
+        "material_count": len(materials),
+        "textured_material_count": textured_material_count,
+        "image_count": len(images),
+        "skin_verified": bool(armatures) and vertex_count == weighted_vertices if require_skin else False,
+    }
+    print("TRELLIS_FBX_AUDIT " + str(metrics))
+    return metrics
 
 
 def _apply_export_options(meshes, armatures, *, profile, smooth_normals, target_height, decimate_ratio):
@@ -109,6 +199,9 @@ def export(
     armatures = [obj for obj in bpy.context.scene.objects if obj.type == "ARMATURE"]
     if not meshes:
         raise RuntimeError("El GLB importado no contiene objetos de tipo MESH.")
+    source_has_uv = any(len(obj.data.uv_layers) > 0 for obj in meshes)
+    source_has_textures = _scene_texture_count() > 0
+    source_has_skin = bool(armatures)
 
     _apply_export_options(
         meshes,
@@ -155,6 +248,14 @@ def export(
         raise RuntimeError(f"El exportador FBX de Blender no terminó correctamente: {result}")
     if not destination.is_file() or destination.stat().st_size == 0:
         raise RuntimeError("Blender no creó un FBX de salida no vacío.")
+    audit = _verify_exported_fbx(
+        destination,
+        require_skin=source_has_skin,
+        require_uv=source_has_uv,
+        require_texture=source_has_textures,
+    )
+    if audit["unweighted_bones"]:
+        print("[fbx] Huesos sin influencia directa: " + ", ".join(audit["unweighted_bones"]))
     print(f"TRELLIS_FBX_OK profile={profile} {destination}")
     return destination
 

@@ -1,116 +1,83 @@
-# TRELLIS + UniRig · imagen a 3D para Colab · v0.3.0
+# TRELLIS + UniRig · generación 3D para Colab · v0.4.0
 
-Integración abierta en Python para generar modelos 3D texturizados desde imágenes, exportar GLB/FBX y predecir esqueleto/pesos de deformación con UniRig. El flujo de Colab funciona desde celdas, sin un servidor público Gradio. El ZIP incluye cuaderno, instalador, dependencias y scripts.
+Cuaderno de Google Colab para generar GLB texturizados con el TRELLIS original de Microsoft, riggear con UniRig y exportar GLB/FBX mediante Blender. El flujo no necesita APIs de pago ni inicia un servidor público de Gradio. UniRig predice un esqueleto **genérico**; no se presenta como Roblox R15.
 
-## Historial de pruebas y límites
+## Resultados reales comunicados por el usuario
 
-- **Informe real de v0.2.0 aportado por el usuario:** Google Colab gratuito con Tesla T4 de 14,56 GiB generó un personaje humano texturizado y exportó GLB y FBX. UniRig falló porque se inició el intérprete base y no encontró `huggingface_hub`.
-- **v0.3.0:** se corrige la instalación/verificación de Kaolin y la ruta del intérprete UniRig, se añade rigging independiente, persistencia opcional en Drive y perfiles. Estas nuevas rutas **no se han ejecutado realmente aquí en una T4**. Las pruebas CPU/simuladas no demuestran descarga de checkpoints, inferencia, texturas o exportación final.
-- Microsoft publica 16 GB como mínimo para TRELLIS original; 14,56 GiB queda por debajo. El éxito que el usuario reportó en v0.2.0 no garantiza que v0.3.0 —ni una siguiente sesión— termine. TRELLIS.2-4B indica al menos 24 GB y no se selecciona para T4.
+Estos datos proceden de ejecuciones del usuario en Colab/Tesla T4. **No se han reproducido independientemente en esta rama** y no describen una validación de la implementación nueva:
 
-## Instalación y entornos
+- El perfil alto anterior generó un GLB de 13.292 triángulos antes de la simplificación y 2.492 después, con `simplify=0.99`. En TRELLIS ese valor elimina el 99 % de las caras y conserva aproximadamente el 1 %: la interpretación anterior del parámetro era incorrecta.
+- Usar `--data_name raw_data.npz` permitió al usuario completar el skinning UniRig y exportar el FBX.
+- El merge oficial terminó con código 139. Un merge externo en Blender, según el usuario, produjo un personaje con 52 huesos y todos los vértices ponderados.
+- Otro proceso T4 generó el GLB y luego terminó con código `-9`, antes de completar rigging/exportación.
 
-`colab/setup_colab.sh` fija PyTorch 2.4.0 + CUDA 12.1 y ofrece estos modos:
+La suite local prueba el encaminamiento y los informes con mocks, no ejecuta una T4, checkpoints UniRig ni Blender real. Por tanto, el nuevo fallback espacial, las deformaciones, el detalle de cara/manos y la salida en Studio siguen pendientes de comprobación real.
+
+## Cambios de v0.4.0
+
+- Corrige la semántica de TRELLIS: `simplify` es la fracción de caras **eliminadas**. `0.00` conserva todas y `0.99` elimina casi todo. Los perfiles son Rápido (`0.75`), Equilibrado (`0.35`) y Alta calidad (`0.05`).
+- Añade controles personalizados para 1–64 pasos, textura 512/1024/2048/4096 y simplificación 0–0.95. Alta calidad conserva aproximadamente el 95 % de las caras antes de otros filtros, pero no garantiza detalle artístico.
+- La fase de skinning UniRig usa `--data_name raw_data.npz`, el archivo que se produce al extraer la malla desde el FBX del esqueleto.
+- Si el merge oficial falla (incluido código 139) o el GLB no supera los chequeos estructurales, se intenta Blender externo. Importa el GLB original y el FBX riggeado, alinea escala/centros, valida correspondencia espacial antes de transferir hasta cuatro influencias cercanas, conserva la malla/UV/materiales/texturas originales, suaviza normales y reimporta el GLB para revisar el resultado. Si la correspondencia es insuficiente o quedan vértices sin influencia, falla de forma cerrada.
+- La auditoría del GLB registra huesos con/sin influencia, vértices ponderados, UV, imágenes y texturas. El fallback añade probes mecánicos para articulaciones reconocibles como hombros, codos, rodillas y muñecas; un movimiento detectado **no** es una inspección visual ni certifica una deformación anatómica correcta. Si huesos de mano/dedos no reciben influencia directa, se muestra una advertencia.
+- Separamos generación TRELLIS, rigging UniRig y exportación Blender en fases/procesos. Se guardan GLB intermedios y manifest para reanudar la fase pendiente; un proceso muerto a mitad de una inferencia no puede continuar desde el interior de esa inferencia.
+- El FBX se reimporta y audita para comprobar armature/huesos, pesos, UV e imágenes cuando correspondan; sus texturas se copian/embeben con Blender.
+
+### Cara y manos
+
+Para favorecer el detalle existente, usa una imagen grande, nítida y bien iluminada donde la cara y las manos se vean sin quedar cortadas; el perfil Alta calidad reduce la simplificación global. El pipeline no detecta regiones de cara/manos, no ejecuta un restaurador facial y no puede inventar dedos o detalle ausente. La calidad de esas zonas depende de la imagen y de la geometría que TRELLIS genere.
+
+## Google Colab, T4 y dependencias
+
+Colab gratuito/Tesla T4 es un objetivo de mejor esfuerzo. La documentación del TRELLIS original publica 16 GB de VRAM como mínimo; una T4 con aproximadamente 14,56 GiB queda por debajo y puede sufrir OOM o terminar el proceso. El control de reintentos puede reducir pasos o textura. TRELLIS.2-4B requiere al menos 24 GB y no se selecciona para T4.
+
+`colab/setup_colab.sh` ofrece:
 
 ```bash
 bash colab/setup_colab.sh --mode all      # TRELLIS + UniRig + Blender
 bash colab/setup_colab.sh --mode trellis  # TRELLIS + Blender
-bash colab/setup_colab.sh --mode unirig   # UniRig + Blender; no instala ni clona TRELLIS
+bash colab/setup_colab.sh --mode unirig   # UniRig + Blender; no instala ni importa TRELLIS
 ```
 
-- **Kaolin:** instala `kaolin==0.17.0` desde el índice de ruedas NVIDIA compatible con torch 2.4.0/cu121, usando `/content/trellis-venv/bin/python`. La comprobación importa Kaolin y registra `sys.executable` en ese mismo entorno.
-- **UniRig:** conserva literalmente el path `/content/unirig-venv/bin/python`, sin resolver el enlace simbólico. Comprueba `sys.prefix`, `huggingface_hub` y el entorno antes de inferir; los subprocesos directos usan ese Python y los scripts oficiales lo encuentran primero en `PATH`. Las dependencias y checkpoints siguen siendo oficiales.
-- **Rig independiente:** la celda 4 acepta GLB o FBX ya existentes. Si UniRig no está preparado, solicita solamente `--mode unirig`; no carga ni instala TRELLIS.
+Se conservan Kaolin 0.17.0 dentro del entorno TRELLIS compatible con PyTorch 2.4.0/CUDA 12.1 y el Python aislado `/content/unirig-venv/bin/python` de UniRig. La ruta de ese symlink se mantiene sin resolver. No se incorporan servicios de pago.
 
-Los scripts de esqueleto, skinning y merge quedan cubiertos por pruebas simuladas. No se ha demostrado en v0.3.0 la descarga efectiva de checkpoints ni una inferencia real. Si UniRig falla, no se genera un rig geométrico de sustitución.
+La persistencia opcional en Drive guarda caché y resultados, no los procesos ni los entornos virtuales; una sesión nueva puede necesitar reinstalar/compilar dependencias. Revisa el ZIP/manifest antes de cerrar Colab.
 
-## Perfiles de calidad de generación
+## Rig, Roblox y límites de validación
 
-La celda 3 permite elegir:
+- `*_trellis.glb`: resultado generado sin rig.
+- `*_rigged.glb` / `*_rigged.fbx`: solo cuando las fases estructurales necesarias se completan.
+- `*_static.fbx`: FBX sin armature si se desactiva Auto-Rigging o el rig no se completa.
+- `manifest.json`: parámetros efectivos, estado por fase y métricas disponibles.
 
-| Perfil | Pasos iniciales | Textura | `simplify` inicial | Objetivo |
-|---|---:|---:|---:|---|
-| Rápido (`rapido`) | 8 | 512 px | 0,75 | Menos coste/VRAM |
-| Equilibrado (`equilibrado`) | 12 | 1024 px | 0,95 | Punto de partida para videojuegos |
-| Alta calidad (`alta_calidad`) | 16 | 2048 px | 0,99 | Más resolución y menos simplificación |
-
-Si una fase agota memoria, el generador hace un reintento conservador y puede bajar pasos o textura a 512 px. Más resolución/pasos no inventan detalle facial que no esté en la entrada. **Alta calidad puede no caber en una T4** y no tiene garantía de completarse.
-
-El suavizado opcional de normales en FBX cambia el sombreado, no las posiciones de los vértices; no añade subdivisión. El perfil Roblox sí aplica una reducción de polígonos configurable, que puede afectar detalles y debe revisarse.
-
-## Persistencia opcional en Google Drive
-
-En la celda 1 activa `PERSIST_TO_DRIVE` y autoriza el montaje de `MyDrive`. Se guardan en Drive:
-
-- caché de Hugging Face (incluye los checkpoints UniRig descargados),
-- caché de PyTorch y de ruedas/paquetes de `uv`,
-- resultados generados y ZIP de salida.
-
-Los entornos virtuales, el toolkit CUDA y los checkouts de código permanecen en el disco temporal de Colab. Por tanto Drive evita repetir algunas descargas y conserva resultados, pero **no mantiene el runtime ni elimina necesariamente reinstalación/recompilación** al empezar una sesión nueva.
-
-## Roblox Studio: perfil y alcance
-
-El perfil de exportación `roblox` configura un FBX con altura objetivo en unidades Blender (por defecto 5,5), reducción moderada de polígonos (por defecto conserva 90 %), ejes de exportación Y-up y empaquetado/copia de texturas cuando Blender las reconoce. Incluye la armature y los pesos que ya existan en el GLB de entrada.
-
-UniRig produce un **esqueleto genérico**. El perfil no lo renombra ni retargetea a la jerarquía/nombres de un humanoide **R15**, y no se afirma que sea importable como personaje R15 directamente. La escala, materiales, jerarquía, pesos y deformación deben validarse manualmente en Roblox Studio. No se ha hecho esa prueba real.
-
-## Salidas
-
-- `*_trellis.glb`: resultado texturizado sin rig.
-- `*_rigged.glb` y `*_rigged.fbx`: cuando UniRig completa esqueleto/skinning/merge y Blender exporta.
-- `*_static.fbx`: exportación sin armature si se desactiva Auto-Rigging o falla UniRig.
-- `manifest.json`: estado por modelo, perfil, textura final, GPU y archivos.
-
-En el rigging independiente, un FBX puede depender de archivos laterales; sube también sus texturas. El runner crea enlaces temporales a esos recursos para que Blender pueda encontrarlos. Para GLB, la validación comprueba skin, joints, `JOINTS_0`/`WEIGHTS_0` y, si la entrada contiene texturas, que sigan existiendo texturas/imágenes en el resultado. Esto es una comprobación estructural, no una revisión visual de fidelidad.
+El perfil de exportación `roblox` puede escalar la altura y reducir polígonos del FBX, pero no cambia la jerarquía UniRig ni retargetea a R15. Deben comprobarse orientación, materiales, pesos y deformaciones manualmente en Roblox Studio. Ningún test de esta rama demuestra compatibilidad R15.
 
 ## Archivos principales
 
-- `colab/TRELLIS_AutoRig_Colab.ipynb`: celdas para generación y rigging independiente; conserva exactamente **Enable Auto-Rigging**.
-- `colab/setup_colab.sh`: instalación en modos `all`, `trellis` o `unirig`; incluye Kaolin y verificaciones de entorno.
-- `colab/requirements-colab.lock`, `colab/requirements-unirig.txt`: dependencias fijadas.
-- `colab/compat/flash_attn/`: fallback MHA limitado sobre PyTorch SDPA para la T4.
-- `colab/unirig_configs/`: configuraciones UniRig de bajo consumo.
-- `scripts/generate_colab.py`: perfiles, generación por lotes, OOM, GLB/FBX y ZIP.
-- `scripts/rig_unirig.py`: orquesta las fases oficiales de UniRig con entrada GLB/FBX.
-- `scripts/rig_model_colab.py`: rigging independiente sin importar TRELLIS.
-- `scripts/export_fbx.py`: Blender, texturas, normales y perfil Roblox.
-- `rigging.py`: wrappers de UniRig y Blender; conserva el path del venv sin resolver symlinks.
-- `app.py`: interfaz Gradio local opcional, no usada por el cuaderno.
-- `scripts/build_colab_zip.py`: ZIP de proyecto reproducible.
+- `colab/TRELLIS_AutoRig_Colab.ipynb`: flujo por fases, perfiles, parámetros y reanudación.
+- `colab/setup_colab.sh`: instalación compatible con T4 y modos `all`/`trellis`/`unirig`.
+- `scripts/generate_colab.py`: generación y guardado de GLB intermedios.
+- `scripts/finalize_colab.py`: rigging/exportación y reanudación a partir del manifest.
+- `scripts/rig_unirig.py`: skinning UniRig, `raw_data.npz`, validación y elección de fallback.
+- `scripts/merge_unirig_blender.py`: transferencia espacial de pesos en Blender externo.
+- `scripts/spatial_weights.py`: validación geométrica e informes de influencia sin dependencia de Blender.
+- `scripts/export_fbx.py`: exportación/reimportación y auditoría FBX.
+- `scripts/rig_model_colab.py`: rigging independiente para GLB/FBX existentes, sin cargar TRELLIS.
 
-Los pesos y checkouts externos no se redistribuyen; se descargan de las fuentes oficiales. No hay APIs de pago ni suscripciones en el flujo.
+Los checkpoints y repositorios de terceros se obtienen de sus fuentes; no se incluyen en el ZIP.
 
-## Uso en Colab
+## ZIP, enlaces y pruebas
 
-1. Abre `colab/TRELLIS_AutoRig_Colab.ipynb` en un runtime con GPU.
-2. Ejecuta la celda 1. La persistencia Drive es opcional.
-3. En la celda 2 elige `all` para generar y riggear, o `unirig` para usar únicamente la celda 4 con modelos existentes.
-4. Celda 3: sube imágenes, elige perfil y conserva o desmarca **Enable Auto-Rigging**. Celda 4: sube GLB/FBX existentes y descarga sus variantes riggeadas.
-5. Revisa los estados del manifest y descarga el ZIP. En modo Roblox comprueba la salida en Studio; el perfil no certifica R15.
+- [Abrir el cuaderno v0.4.0 en Colab](https://colab.research.google.com/github/aqdriop/Trellis-models-rig/blob/v0.4.0/colab/TRELLIS_AutoRig_Colab.ipynb)
+- [Descargar ZIP v0.4.0](https://github.com/aqdriop/Trellis-models-rig/raw/v0.4.0/portal/downloads/trellis-autorig-colab.zip)
+- [Release v0.4.0](https://github.com/aqdriop/Trellis-models-rig/releases/tag/v0.4.0)
 
-Rutas típicas: `/content/Trellis-models-rig`, `/content/TRELLIS`, `/content/unirig-venv` y `/content/trellis-venv`. Los logs de setup están en `/content/setup_logs`; los intermedios de UniRig fallido en `/content/trellis-rig-work`.
-
-## Uso local opcional
-
-`app.py` sigue siendo una interfaz Gradio local opcional para un entorno compatible. Para UniRig configura `UNIRIG_ROOT` y `UNIRIG_PYTHON` apuntando al checkout y al Python del venv. No se promete compatibilidad con AMD/CPU.
-
-```python
-from rigging import auto_rig_glb, export_fbx
-
-auto_rig_glb("modelo.glb", "modelo_rigged.glb")
-export_fbx("modelo_rigged.glb", "modelo_rigged.fbx", profile="roblox", smooth_normals=True)
-```
-
-## ZIP, versión y pruebas
-
-La fuente del ZIP es `portal/downloads/trellis-autorig-colab.zip`. Tras actualizar fuentes:
+Para reconstruir y verificar el paquete versionado:
 
 ```bash
 python scripts/build_colab_zip.py
 python scripts/build_colab_zip.py --check
 ```
-
-La versión está en `scripts/build_colab_zip.py`; el notebook usa la misma `REPO_REF`. La URL de Colab y la descarga se fijan al tag `v0.3.0` del manifiesto.
 
 Pruebas locales:
 
@@ -118,4 +85,4 @@ Pruebas locales:
 python -m unittest discover -s tests -v
 ```
 
-Las nuevas pruebas cubren Kaolin/target virtualenv, conservación lexical del intérprete UniRig, modo independiente, perfiles, opciones de exportación y estructura del notebook mediante mocks. No sustituyen una ejecución real de GPU, descarga de checkpoints, Blender ni Roblox Studio.
+Los tests CPU/mocks pueden verificar comandos, manifests y validaciones estructurales simuladas; no equivalen a una ejecución real en GPU, Blender, deformaciones visuales o Roblox Studio.
