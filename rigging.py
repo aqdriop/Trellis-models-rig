@@ -33,29 +33,28 @@ def _output_tail(stdout: object, stderr: object, limit: int = 35) -> str:
     return "\n".join(parts[-limit:])
 
 
+def _absolute_preserving_symlinks(value: str | os.PathLike[str]) -> Path:
+    """Normaliza una ruta de forma léxica; no sigue /bin/python del venv."""
+    return Path(os.path.abspath(os.path.expandvars(os.path.expanduser(os.fspath(value)))))
+
+
 def _resolve_unirig() -> tuple[str, Path]:
     root_value = os.environ.get("UNIRIG_ROOT")
     python_value = os.environ.get("UNIRIG_PYTHON")
     if not root_value:
         raise AutoRigError(
-            "El auto-rigging requiere UniRig. En Colab, ejecuta primero la instalación "
-            "de TRELLIS + UniRig; localmente define UNIRIG_ROOT y UNIRIG_PYTHON."
+            "El auto-rigging requiere UniRig. En Colab, ejecuta la instalación del modo UniRig; "
+            "localmente define UNIRIG_ROOT y UNIRIG_PYTHON."
         )
     root = Path(os.path.expandvars(os.path.expanduser(root_value))).resolve()
     if not (root / "run.py").is_file():
         raise AutoRigError(f"UNIRIG_ROOT no contiene el checkout oficial de UniRig: {root}")
-    if python_value:
-        candidate = Path(os.path.expandvars(os.path.expanduser(python_value))).resolve()
-        if not candidate.is_file():
-            raise AutoRigError(f"No se encontró UNIRIG_PYTHON: {candidate}")
-        return str(candidate), root
-    located = shutil.which("python")
-    if located and Path(located).resolve().parent == (root.parent / "unirig-venv" / "bin").resolve():
-        return located, root
-    raise AutoRigError(
-        "No se encontró el Python aislado de UniRig. Define UNIRIG_PYTHON con la ruta "
-        "a unirig-venv/bin/python."
+    candidate = _absolute_preserving_symlinks(
+        python_value or (root.parent / "unirig-venv" / "bin" / "python")
     )
+    if not candidate.is_file():
+        raise AutoRigError(f"No se encontró el Python aislado de UniRig: {candidate}")
+    return str(candidate), root
 
 
 def _resolve_blender(executable: Optional[str] = None) -> str:
@@ -117,8 +116,8 @@ def auto_rig_glb(
     """
     source = Path(input_path).expanduser().resolve()
     destination = Path(output_path).expanduser().resolve()
-    if not source.is_file() or source.suffix.lower() != ".glb":
-        raise AutoRigError(f"La entrada debe ser un GLB existente: {source}")
+    if not source.is_file() or source.suffix.lower() not in {".glb", ".fbx"}:
+        raise AutoRigError(f"La entrada debe ser un GLB o FBX existente: {source}")
     if destination.suffix.lower() != ".glb" or source == destination:
         raise AutoRigError("La salida debe ser un .glb distinto del archivo de entrada.")
     if not UNIRIG_SCRIPT.is_file():
@@ -161,14 +160,24 @@ def export_fbx(
     *,
     blender_executable: Optional[str] = None,
     timeout: Optional[float] = 5 * 60,
+    profile: str = "standard",
+    smooth_normals: bool = False,
+    target_height: Optional[float] = None,
+    decimate_ratio: Optional[float] = None,
 ) -> Path:
-    """Exporta un GLB (riggeado o no) a FBX con texturas copiadas/embebidas."""
+    """Exporta un GLB a FBX; el perfil Roblox aplica escala y optimización configurables."""
     source = Path(input_path).expanduser().resolve()
     destination = Path(output_path).expanduser().resolve()
     if not source.is_file() or source.suffix.lower() != ".glb":
         raise AutoRigError(f"La entrada para FBX debe ser un GLB existente: {source}")
     if destination.suffix.lower() != ".fbx":
         raise AutoRigError(f"La salida debe ser un archivo .fbx: {destination}")
+    if profile not in {"standard", "roblox"}:
+        raise ValueError("profile debe ser 'standard' o 'roblox'.")
+    if target_height is not None and float(target_height) <= 0:
+        raise ValueError("target_height debe ser positivo o None.")
+    if decimate_ratio is not None and not 0.1 <= float(decimate_ratio) <= 1.0:
+        raise ValueError("decimate_ratio debe estar entre 0.1 y 1.0.")
     if not FBX_SCRIPT.is_file():
         raise AutoRigError(f"No se encontró el script de exportación FBX: {FBX_SCRIPT}")
     if timeout is not None and timeout <= 0:
@@ -187,7 +196,15 @@ def export_fbx(
         str(source),
         "--output",
         str(destination),
+        "--profile",
+        profile,
     ]
+    if smooth_normals:
+        command.append("--smooth-normals")
+    if target_height is not None:
+        command.extend(("--target-height", str(float(target_height))))
+    if decimate_ratio is not None:
+        command.extend(("--decimate-ratio", str(float(decimate_ratio))))
     try:
         _run_checked(command, timeout=timeout, failure_label="Exportación FBX")
     except Exception:

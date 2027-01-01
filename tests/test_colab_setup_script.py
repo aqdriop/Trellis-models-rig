@@ -13,21 +13,22 @@ from support import LOCK_INPUT, LOCKFILE, ROOT, SETUP_SCRIPT
 
 BASH = shutil.which("bash")
 PHASES = (
-    "phase_apt phase_cuda phase_python phase_trellis_torch phase_trellis_deps "
+    "phase_apt phase_cuda phase_python phase_trellis_torch phase_trellis_deps phase_kaolin "
     "phase_rasterizer phase_nvdiffrast phase_trellis phase_unirig phase_blender phase_verify"
 ).split()
 EXPECTED_STEP_ORDER = [
     "Paquetes del sistema y compilador GCC 12",
     "Toolkit CUDA 12.1 para extensiones nativas",
-    "Entornos Python 3.10/3.11 aislados",
+    "Entornos Python aislados",
     "PyTorch 2.4.0 + CUDA 12.1 (TRELLIS)",
     "Dependencias base TRELLIS y xformers",
+    "Kaolin 0.17.0 en el entorno TRELLIS",
     "Compilar diff-gaussian-rasterization sin build isolation",
     "Compilar nvdiffrast sin build isolation",
     "Descargar código oficial TRELLIS",
     "Dependencias UniRig + ruedas PyG + checkpoint remoto bajo demanda",
     "Descargar Blender 4.5.14 para FBX",
-    "Verificar CUDA, imports, fallback SDPA y exportador FBX",
+    "Verificar CUDA, entornos Python, Kaolin, Hugging Face y Blender",
 ]
 
 
@@ -66,23 +67,33 @@ class SetupScriptTests(unittest.TestCase):
     def test_embedded_verification_programs_are_valid_python(self):
         text = SETUP_SCRIPT.read_text(encoding="utf-8")
         programs = re.findall(r"<<'PY'\n(.*?)\nPY\n", text, re.S)
-        self.assertEqual(len(programs), 2)
-        first, second = [ast.parse(program) for program in programs]
-        first_imports = {alias.name for node in ast.walk(first) if isinstance(node, ast.Import) for alias in node.names}
-        first_imports |= {node.module for node in ast.walk(first) if isinstance(node, ast.ImportFrom)}
-        self.assertIn("trellis.pipelines", first_imports)
-        self.assertIn("trellis.utils", first_imports)
-        self.assertIn("torch", first_imports)
-        second_imports = {alias.name for node in ast.walk(second) if isinstance(node, ast.Import) for alias in node.names}
-        second_imports |= {node.module for node in ast.walk(second) if isinstance(node, ast.ImportFrom)}
-        self.assertIn("flash_attn.modules.mha", second_imports)
-        self.assertIn("torch", second_imports)
+        self.assertEqual(len(programs), 3)
+        kaolin, trellis, unirig = [ast.parse(program) for program in programs]
+
+        def imported_modules(tree):
+            modules = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
+            modules |= {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+            return modules
+
+        kaolin_imports = imported_modules(kaolin)
+        self.assertIn("kaolin", kaolin_imports)
+        self.assertIn("sys", kaolin_imports)
+        trellis_imports = imported_modules(trellis)
+        self.assertIn("trellis.pipelines", trellis_imports)
+        self.assertIn("trellis.utils", trellis_imports)
+        self.assertIn("torch", trellis_imports)
+        self.assertIn("kaolin", trellis_imports)
+        unirig_imports = imported_modules(unirig)
+        self.assertIn("flash_attn.modules.mha", unirig_imports)
+        self.assertIn("torch", unirig_imports)
+        self.assertIn("huggingface_hub", unirig_imports)
+        self.assertIn("sys", unirig_imports)
 
     def test_is_executable(self):
         self.assertTrue(os.access(SETUP_SCRIPT, os.X_OK))
 
     def test_pinned_versions_are_well_formed(self):
-        names = "TRELLIS_COMMIT UNIRIG_COMMIT MIPSPLAT_COMMIT BLENDER_SHA256 BLENDER_VERSION BLENDER_URL CUDA_RUNFILE_URL TORCH_SPEC TORCHVISION_SPEC TORCH_INDEX XFORMERS_SPEC NVDIFFRAST_REF"
+        names = "TRELLIS_COMMIT UNIRIG_COMMIT MIPSPLAT_COMMIT BLENDER_SHA256 BLENDER_VERSION BLENDER_URL CUDA_RUNFILE_URL TORCH_SPEC TORCHVISION_SPEC TORCH_INDEX XFORMERS_SPEC NVDIFFRAST_REF KAOLIN_VERSION KAOLIN_WHEEL_URL"
         result = self.bash("for v in %s; do printf '%%s=%%s\\n' \"$v\" \"${!v}\"; done" % names)
         self.assertEqual(result.returncode, 0, result.stderr)
         values = dict(line.split("=", 1) for line in result.stdout.splitlines())
@@ -97,6 +108,37 @@ class SetupScriptTests(unittest.TestCase):
         self.assertTrue(values["TORCH_INDEX"].endswith("/cu121"))
         self.assertEqual(values["XFORMERS_SPEC"], "xformers==0.0.27.post2")
         self.assertRegex(values["NVDIFFRAST_REF"], r"^v\d+\.\d+\.\d+$")
+        self.assertEqual(values["KAOLIN_VERSION"], "0.17.0")
+        self.assertEqual(
+            values["KAOLIN_WHEEL_URL"],
+            "https://nvidia-kaolin.s3.us-east-2.amazonaws.com/torch-2.4.0_cu121.html",
+        )
+
+    def test_kaolin_installs_into_trellis_venv_and_is_verified_there(self):
+        python = self.root / "trellis-python"
+        python.write_text(
+            '#!/bin/sh\nif [ "$1" = "-c" ]; then exit 1; fi\ncat > "$KAOLIN_VERIFY_LOG"\n',
+            encoding="utf-8",
+        )
+        python.chmod(0o755)
+        body = (
+            'TRELLIS_PYTHON=%r; '
+            'uv_trellis() { printf "%%s\\n" "$@" >"$KAOLIN_INSTALL_LOG"; }; '
+            'phase_kaolin'
+        ) % str(python)
+        result = self.bash(
+            body,
+            KAOLIN_INSTALL_LOG=str(self.root / "install.log"),
+            KAOLIN_VERIFY_LOG=str(self.root / "verify.py"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        install = (self.root / "install.log").read_text(encoding="utf-8")
+        self.assertIn("--find-links", install)
+        self.assertIn("https://nvidia-kaolin.s3.us-east-2.amazonaws.com/torch-2.4.0_cu121.html", install)
+        self.assertIn("kaolin==0.17.0", install)
+        verify = (self.root / "verify.py").read_text(encoding="utf-8")
+        self.assertIn("import kaolin", verify)
+        self.assertIn("sys.executable", verify)
 
     def test_gpu_detection_selects_architecture_and_warns_about_t4(self):
         cases = {
@@ -142,7 +184,7 @@ class SetupScriptTests(unittest.TestCase):
         self.bash('ARCH="7.5"; write_env_file')
         env_file = self.work / "trellis_colab_env.sh"
         self.assertTrue(env_file.is_file())
-        names = "CUDA_HOME TORCH_CUDA_ARCH_LIST CC CXX ATTN_BACKEND SPCONV_ALGO TRELLIS_ROOT UNIRIG_ROOT TRELLIS_PYTHON UNIRIG_PYTHON BLENDER_BIN VIRTUAL_ENV PYTHONPATH HF_HOME"
+        names = "CUDA_HOME TORCH_CUDA_ARCH_LIST CC CXX ATTN_BACKEND SPCONV_ALGO TRELLIS_ROOT UNIRIG_ROOT TRELLIS_PYTHON UNIRIG_PYTHON BLENDER_BIN VIRTUAL_ENV PYTHONPATH HF_HOME TORCH_HOME UV_CACHE_DIR TRELLIS_CACHE_ROOT TRELLIS_RESULTS_DIR"
         result = subprocess.run(
             [BASH, "-c", 'source "%s"; for v in %s; do printf "%%s=%%s\\n" "$v" "${!v}"; done; echo "PATH=$PATH"' % (env_file, names)],
             capture_output=True,
@@ -163,7 +205,19 @@ class SetupScriptTests(unittest.TestCase):
         self.assertEqual(values["BLENDER_BIN"], str(self.work / "blender" / "blender"))
         self.assertEqual(values["VIRTUAL_ENV"], str(self.work / "trellis-venv"))
         self.assertIn(str(ROOT), values["PYTHONPATH"])
-        self.assertTrue(values["PATH"].startswith(str(self.work / "trellis-venv" / "bin") + ":/opt/cuda-12.1/bin:"))
+        self.assertTrue(
+            values["PATH"].startswith(
+                str(self.work / "trellis-venv" / "bin")
+                + ":"
+                + str(self.work / "unirig-venv" / "bin")
+                + ":/opt/cuda-12.1/bin:"
+            )
+        )
+        self.assertEqual(values["TRELLIS_CACHE_ROOT"], str(self.work / "trellis-cache"))
+        self.assertEqual(values["TRELLIS_RESULTS_DIR"], str(self.work / "trellis-results"))
+        self.assertEqual(values["HF_HOME"], str(self.work / "trellis-cache" / "huggingface"))
+        self.assertEqual(values["TORCH_HOME"], str(self.work / "trellis-cache" / "torch"))
+        self.assertEqual(values["UV_CACHE_DIR"], str(self.work / "trellis-cache" / "uv"))
         self.assertNotIn("GRADIO_SHARE", env_file.read_text(encoding="utf-8"))
 
     def test_step_reports_success_and_shows_log_on_request(self):
@@ -197,6 +251,20 @@ class SetupScriptTests(unittest.TestCase):
             self.assertTrue((self.work / ("ran_" + phase)).exists(), phase)
         self.assertIn("Instalación y comprobaciones de dependencias completadas", result.stdout)
         self.assertTrue((self.work / "trellis_colab_env.sh").is_file())
+
+    def test_unirig_mode_skips_trellis_and_does_not_create_its_venv(self):
+        self.fake_nvidia_smi("Tesla T4, 15360, 7.5")
+        result = self.bash(self.stub_every_phase() + "\nmain --mode unirig")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for phase in ("phase_trellis_torch", "phase_trellis_deps", "phase_kaolin", "phase_rasterizer", "phase_nvdiffrast", "phase_trellis"):
+            self.assertFalse((self.work / ("ran_" + phase)).exists(), phase)
+        self.assertTrue((self.work / "ran_phase_unirig").exists())
+        self.assertIn("Entornos Python aislados (modo unirig)", result.stdout)
+
+    def test_rejects_unknown_install_mode(self):
+        result = self.bash("main --mode unknown")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Modo no válido", result.stderr)
 
     def test_main_installs_nothing_on_unsupported_gpu(self):
         self.fake_nvidia_smi("NVIDIA RTX PRO 6000 Blackwell Server Edition, 97887, 12.0")

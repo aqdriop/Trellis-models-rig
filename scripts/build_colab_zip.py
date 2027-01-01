@@ -24,7 +24,7 @@ from typing import Dict, List, Optional, Tuple
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # --- Versión del paquete -------------------------------------------------------------------
-BUNDLE_VERSION = "0.2.0"
+BUNDLE_VERSION = "0.3.0"
 BUNDLE_DATE = (2026, 10, 4)  # año, mes, día: también fecha fija de las entradas del ZIP
 
 # --- Nombres y rutas -----------------------------------------------------------------------
@@ -59,6 +59,7 @@ SOURCES = (
     ("colab/unirig_configs/task_t4_skin.yaml", "colab/unirig_configs/task_t4_skin.yaml"),
     ("scripts/generate_colab.py", "scripts/generate_colab.py"),
     ("scripts/rig_unirig.py", "scripts/rig_unirig.py"),
+    ("scripts/rig_model_colab.py", "scripts/rig_model_colab.py"),
     ("scripts/export_fbx.py", "scripts/export_fbx.py"),
     ("scripts/auto_rig_glb.py", "scripts/auto_rig_glb.py"),
     ("scripts/build_colab_zip.py", "scripts/build_colab_zip.py"),

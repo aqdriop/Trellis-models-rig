@@ -63,7 +63,8 @@ class NotebookStructureTests(unittest.TestCase):
         text = "\n".join(source_of(cell) for cell in self.cells if cell["cell_type"] == "markdown")
         self.assertIn("24 GB", text)
         self.assertIn("16 GB", text)
-        self.assertIn("no puede garantizar", text)
+        self.assertIn("14,56 GiB", text)
+        self.assertIn("no se han ejecutado aquí", text)
 
     def test_pinned_version_matches_the_bundle_version(self):
         build.validate_notebook(NOTEBOOK.read_bytes())
@@ -83,6 +84,10 @@ class NotebookStructureTests(unittest.TestCase):
     def test_has_exact_checkbox_text_and_no_public_gradio_flow(self):
         code = "\n".join(source_of(cell) for cell in self.cells if cell["cell_type"] == "code")
         self.assertIn('description="Enable Auto-Rigging"', code)
+        self.assertIn("PERSIST_TO_DRIVE = False", code)
+        self.assertIn("QUALITY_PROFILE", code)
+        self.assertIn("RIG_EXPORT_PROFILE", code)
+        self.assertIn('"--mode", "unirig"', code)
         self.assertNotIn("gradio.live", code.lower())
         self.assertNotIn("share=true", code.lower())
         self.assertIn("google.colab", code)
@@ -95,10 +100,11 @@ class NotebookStructureTests(unittest.TestCase):
             for line in source_of(cell).splitlines()
             if line.startswith("#@title")
         ]
-        self.assertEqual(len(titles), 3)
+        self.assertEqual(len(titles), 4)
         self.assertTrue(titles[0].startswith("#@title 1 ·"))
         self.assertTrue(titles[1].startswith("#@title 2 ·"))
         self.assertTrue(titles[2].startswith("#@title 3 ·"))
+        self.assertTrue(titles[3].startswith("#@title 4 ·"))
         self.assertIn("Generar modelos", SETUP_SCRIPT.read_text(encoding="utf-8"))
 
 
@@ -180,6 +186,25 @@ class NotebookExecutionTests(unittest.TestCase):
         self.assertIn("Tesla T4", out.getvalue())
         self.assertIn("Código listo:", out.getvalue())
 
+    def test_drive_toggle_points_model_cache_and_results_to_drive(self):
+        namespace = {"__name__": "__main__"}
+        code = self.cell_code("descargar-codigo")
+        code = code.replace("PERSIST_TO_DRIVE = False", "PERSIST_TO_DRIVE = True")
+        drive_root = self.work / "mounted-drive" / "MyDrive"
+        code = code.replace('Path("/content/drive/MyDrive")', "Path(%r)" % str(drive_root))
+        modules, _downloaded = self.fake_colab_modules()
+        with mock.patch.dict(sys.modules, modules):
+            with mock.patch.dict(os.environ, {}, clear=False):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    exec(compile(code, "<drive cell>", "exec"), namespace)
+                cache_env = os.environ["TRELLIS_CACHE_ROOT"]
+                results_env = os.environ["TRELLIS_RESULTS_DIR"]
+        self.assertEqual(namespace["DRIVE_ROOT"], drive_root / "Trellis-models-rig")
+        self.assertTrue(namespace["CACHE_ROOT"].is_dir())
+        self.assertTrue(namespace["RESULTS_DIR"].is_dir())
+        self.assertEqual(cache_env, str(namespace["CACHE_ROOT"]))
+        self.assertEqual(results_env, str(namespace["RESULTS_DIR"]))
+
     def test_download_cell_requires_a_gpu(self):
         namespace = {"__name__": "__main__"}
         with mock.patch("shutil.which", return_value=None):
@@ -200,7 +225,7 @@ class NotebookExecutionTests(unittest.TestCase):
         self.run_cell("instalar", namespace, out)
         self.assertTrue(namespace["ENV_FILE"].is_file())
         self.assertIn("instalacion falsa", out.getvalue())
-        self.assertIn("no hay servidor público", out.getvalue().lower())
+        self.assertIn("modo instalado: all", out.getvalue().lower())
 
     def test_generate_cell_uploads_many_images_and_downloads_zip_without_gradio(self):
         namespace = self.prepared_namespace()
@@ -235,8 +260,45 @@ class NotebookExecutionTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Falta el entorno instalado"):
                 self.run_cell("generar", namespace)
 
+    def test_independent_rig_cell_installs_only_unirig_when_needed(self):
+        namespace = self.prepared_namespace()
+        modules, downloaded = self.fake_colab_modules({"existing.glb": b"glb bytes"})
+        calls = []
+
+        def fake_run(command, cwd=None, env=None, on_output=None):
+            calls.append((command, cwd, env))
+            if command[:2] == ["bash", str(namespace["REPO_DIR"] / "colab" / "setup_colab.sh")]:
+                venv = self.work / "unirig-venv"
+                (venv / "bin").mkdir(parents=True, exist_ok=True)
+                (venv / "bin" / "python").symlink_to(sys.executable)
+                unirig_root = self.work / "UniRig"
+                unirig_root.mkdir(parents=True, exist_ok=True)
+                (unirig_root / "run.py").write_text("# repo\n", encoding="utf-8")
+                blender = self.work / "blender" / "blender"
+                blender.parent.mkdir(parents=True, exist_ok=True)
+                blender.write_text("fake blender\n", encoding="utf-8")
+                return
+            output_dir = Path(command[command.index("--output-dir") + 1])
+            archive = output_dir.parent / (output_dir.name + ".zip")
+            archive.write_bytes(b"simulated rig zip")
+
+        namespace["run"] = fake_run
+        with mock.patch.dict(sys.modules, modules):
+            with mock.patch("subprocess.run", return_value=types.SimpleNamespace(returncode=0, stdout="", stderr="")):
+                self.run_cell("riggear-modelos", namespace)
+        self.assertEqual(len(calls), 2)
+        setup_command = calls[0][0]
+        self.assertEqual(setup_command[-2:], ["--mode", "unirig"])
+        rig_command = calls[1][0]
+        self.assertEqual(rig_command[0], str(self.work / "unirig-venv" / "bin" / "python"))
+        self.assertIn("rig_model_colab.py", rig_command[1])
+        self.assertIn(str(namespace["input_dir"] / "existing.glb"), rig_command)
+        self.assertEqual(rig_command[rig_command.index("--profile") + 1], "standard")
+        self.assertTrue(namespace["archive"].is_file())
+        self.assertEqual(downloaded, [namespace["archive"]])
+
     @staticmethod
-    def fake_colab_modules():
+    def fake_colab_modules(uploaded=None):
         class Checkbox:
             def __init__(self, value, description, indent=False):
                 self.value = value
@@ -251,10 +313,12 @@ class NotebookExecutionTests(unittest.TestCase):
 
         google = types.ModuleType("google")
         colab = types.ModuleType("google.colab")
-        uploaded = {"personaje.png": b"png bytes", "objeto.jpg": b"jpg bytes"}
+        if uploaded is None:
+            uploaded = {"personaje.png": b"png bytes", "objeto.jpg": b"jpg bytes"}
         files_module = types.SimpleNamespace(upload=lambda: uploaded, download=lambda path: downloads.append(Path(path)))
         downloads = []
         colab.files = files_module
+        colab.drive = types.SimpleNamespace(mount=lambda mountpoint: None)
         google.colab = colab
         return (
             {
@@ -263,6 +327,7 @@ class NotebookExecutionTests(unittest.TestCase):
                 "ipywidgets": widget_module,
                 "google": google,
                 "google.colab": colab,
+                "google.colab.drive": colab.drive,
             },
             downloads,
         )

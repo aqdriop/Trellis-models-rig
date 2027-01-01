@@ -8,9 +8,13 @@
 # El notebook no lanza Gradio ni un servidor público. Reutiliza estos entornos para
 # generar varias imágenes sin reinstalar las dependencias.
 #
+# Modos: --mode all (default), --mode trellis o --mode unirig. El modo unirig no crea
+# ni instala TRELLIS y permite riggear modelos GLB/FBX ya existentes.
 # Variables opcionales:
-#   TRELLIS_COLAB_WORK       carpeta de trabajo (por defecto /content)
+#   TRELLIS_COLAB_WORK       carpeta temporal de trabajo (por defecto /content)
 #   TRELLIS_COLAB_CUDA_HOME  toolkit CUDA 12.1 (por defecto /opt/cuda-12.1)
+#   TRELLIS_CACHE_ROOT       caché persistente (por defecto /content/trellis-cache)
+#   TRELLIS_RESULTS_DIR      resultados (por defecto /content/trellis-results)
 #   MAX_JOBS                 compilaciones paralelas (por defecto 2)
 #   TRELLIS_COLAB_HEARTBEAT  segundos entre mensajes de progreso (por defecto 30)
 
@@ -25,6 +29,8 @@ TORCHVISION_SPEC="torchvision==0.19.0"
 TORCH_INDEX="https://download.pytorch.org/whl/cu121"
 XFORMERS_SPEC="xformers==0.0.27.post2"
 PYG_WHEEL_URL="https://data.pyg.org/whl/torch-2.4.0+cu121.html"
+KAOLIN_VERSION="0.17.0"
+KAOLIN_WHEEL_URL="https://nvidia-kaolin.s3.us-east-2.amazonaws.com/torch-2.4.0_cu121.html"
 CUDA_RUNFILE_URL="https://developer.download.nvidia.com/compute/cuda/12.1.1/local_installers/cuda_12.1.1_530.30.02_linux.run"
 BLENDER_VERSION="4.5.14"
 BLENDER_SHA256="9ba871ff2ecd36526b77432745980b7e6664ecd0c7ca11c48849073dcfe06da3"
@@ -51,6 +57,7 @@ ARCH=""
 GPU_NAME=""
 GPU_MEM_MIB=""
 GPU_CC=""
+INSTALL_MODE="all"
 
 if [ -t 2 ]; then
   C_BOLD=$'\033[1m'; C_GREEN=$'\033[32m'; C_RED=$'\033[31m'; C_YELLOW=$'\033[33m'; C_OFF=$'\033[0m'
@@ -174,9 +181,18 @@ preflight() {
 
 write_env_file() {
   mkdir -p "$WORK"
+  local cache_root="${TRELLIS_CACHE_ROOT:-$WORK/trellis-cache}"
+  local results_root="${TRELLIS_RESULTS_DIR:-$WORK/trellis-results}"
+  local preferred_venv="$TRELLIS_VENV"
+  local env_path="$TRELLIS_VENV/bin:$UNIRIG_VENV/bin"
+  if [ "$INSTALL_MODE" = "unirig" ]; then
+    preferred_venv="$UNIRIG_VENV"
+    env_path="$UNIRIG_VENV/bin:$TRELLIS_VENV/bin"
+  fi
+  mkdir -p "$cache_root" "$results_root"
   cat >"$ENV_FILE" <<EOF
 # Generado por colab/setup_colab.sh.
-export VIRTUAL_ENV="$TRELLIS_VENV"
+export VIRTUAL_ENV="$preferred_venv"
 export TRELLIS_PYTHON="$TRELLIS_PYTHON"
 export UNIRIG_PYTHON="$UNIRIG_PYTHON"
 export TRELLIS_ROOT="$TRELLIS_DIR"
@@ -184,7 +200,7 @@ export UNIRIG_ROOT="$UNIRIG_DIR"
 export TRELLIS_RIG_ROOT="$REPO_DIR"
 export BLENDER_BIN="$BLENDER_DIR/blender"
 export CUDA_HOME="$CUDA_HOME_DIR"
-export PATH="$TRELLIS_VENV/bin:$CUDA_HOME_DIR/bin:$BLENDER_DIR:\$PATH"
+export PATH="$env_path:$CUDA_HOME_DIR/bin:$BLENDER_DIR:\$PATH"
 export PYTHONPATH="$TRELLIS_DIR:$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
 export CC=gcc-12
 export CXX=g++-12
@@ -194,14 +210,16 @@ export MAX_JOBS="${MAX_JOBS:-2}"
 export ATTN_BACKEND=xformers
 export SPCONV_ALGO=native
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
-export HF_HOME="$WORK/huggingface"
-export TORCH_HOME="$WORK/torch-cache"
+export TRELLIS_CACHE_ROOT="$cache_root"
+export TRELLIS_RESULTS_DIR="$results_root"
+export HF_HOME="${HF_HOME:-$cache_root/huggingface}"
+export TORCH_HOME="${TORCH_HOME:-$cache_root/torch}"
 export HF_HUB_DISABLE_TELEMETRY=1
 export TOKENIZERS_PARALLELISM=false
 export PYTHONUNBUFFERED=1
 export UV_LINK_MODE=copy
-export UV_CACHE_DIR="$WORK/.uv-cache"
-export TRELLIS_RIG_WORK="$WORK/trellis-rig-work"
+export UV_CACHE_DIR="${UV_CACHE_DIR:-$cache_root/uv}"
+export TRELLIS_RIG_WORK="${TRELLIS_RIG_WORK:-$WORK/trellis-rig-work}"
 EOF
 }
 
@@ -234,10 +252,14 @@ phase_python() {
   if ! "$SYS_PY" -m uv --version >/dev/null 2>&1; then
     PIP_BREAK_SYSTEM_PACKAGES=1 "$SYS_PY" -m pip install -q --disable-pip-version-check uv
   fi
-  if [ ! -x "$TRELLIS_PYTHON" ]; then uv_cmd venv --python 3.10 --seed "$TRELLIS_VENV"; fi
-  if [ ! -x "$UNIRIG_PYTHON" ]; then uv_cmd venv --python 3.11 --seed "$UNIRIG_VENV"; fi
-  "$TRELLIS_PYTHON" -c "import sys; print('TRELLIS Python', sys.version.split()[0]); assert sys.version_info[:2] == (3, 10)"
-  "$UNIRIG_PYTHON" -c "import sys; print('UniRig Python', sys.version.split()[0]); assert sys.version_info[:2] == (3, 11)"
+  if [ "$INSTALL_MODE" != "unirig" ]; then
+    if [ ! -x "$TRELLIS_PYTHON" ]; then uv_cmd venv --python 3.10 --seed "$TRELLIS_VENV"; fi
+    "$TRELLIS_PYTHON" -c "import sys; print('TRELLIS Python', sys.version.split()[0], sys.executable); assert sys.version_info[:2] == (3, 10)"
+  fi
+  if [ "$INSTALL_MODE" != "trellis" ]; then
+    if [ ! -x "$UNIRIG_PYTHON" ]; then uv_cmd venv --python 3.11 --seed "$UNIRIG_VENV"; fi
+    "$UNIRIG_PYTHON" -c "import sys; print('UniRig Python', sys.version.split()[0], sys.executable); assert sys.version_info[:2] == (3, 11)"
+  fi
 }
 
 phase_trellis_torch() {
@@ -252,6 +274,19 @@ phase_trellis_deps() {
   # La instalación es idempotente y repara un lock incompleto aunque xformers ya exista.
   uv_trellis -r "$REPO_DIR/colab/requirements-colab.lock"
   uv_cmd pip check --python "$TRELLIS_PYTHON" || echo "aviso: uv pip check informó conflictos; revisa su registro."
+}
+
+phase_kaolin() {
+  if ! "$TRELLIS_PYTHON" -c "import kaolin; raise SystemExit(0 if kaolin.__version__ == '$KAOLIN_VERSION' else 1)" 2>/dev/null; then
+    # Kaolin publica las ruedas torch/CUDA compatibles en su índice HTML de NVIDIA.
+    uv_trellis --find-links "$KAOLIN_WHEEL_URL" "kaolin==$KAOLIN_VERSION"
+  fi
+  "$TRELLIS_PYTHON" - <<'PY'
+import sys
+import kaolin
+assert kaolin.__version__ == "0.17.0", kaolin.__version__
+print("Kaolin verificado en TRELLIS:", kaolin.__version__, "| intérprete:", sys.executable)
+PY
 }
 
 phase_rasterizer() {
@@ -304,12 +339,18 @@ phase_blender() {
 }
 
 phase_verify() {
-  PYTHONPATH="$TRELLIS_DIR:$REPO_DIR" "$TRELLIS_PYTHON" - <<'PY'
+  if [ "$INSTALL_MODE" != "unirig" ]; then
+    PYTHONPATH="$TRELLIS_DIR:$REPO_DIR" "$TRELLIS_PYTHON" - <<'PY'
 import importlib
+import sys
 import torch
+import kaolin
 
 assert torch.cuda.is_available(), "CUDA no disponible en el entorno TRELLIS"
+assert kaolin.__version__ == "0.17.0", kaolin.__version__
+print("TRELLIS Python:", sys.executable)
 print("TRELLIS PyTorch:", torch.__version__, "CUDA:", torch.version.cuda, "GPU:", torch.cuda.get_device_name(0))
+print("Kaolin verificado en el entorno TRELLIS:", kaolin.__version__)
 assert float(torch.ones(1, device="cuda").item()) == 1.0
 for module in ("xformers.ops", "spconv.pytorch", "diff_gaussian_rasterization", "nvdiffrast.torch"):
     importlib.import_module(module)
@@ -318,11 +359,21 @@ from trellis.pipelines import TrellisImageTo3DPipeline
 from trellis.utils import postprocessing_utils
 print("TRELLIS original:", TrellisImageTo3DPipeline.__name__, "| exportador GLB:", callable(postprocessing_utils.to_glb))
 PY
-  PYTHONPATH="$REPO_DIR/colab/compat:$UNIRIG_DIR" "$UNIRIG_PYTHON" - <<'PY'
+  fi
+  if [ "$INSTALL_MODE" != "trellis" ]; then
+    PYTHONPATH="$REPO_DIR/colab/compat:$UNIRIG_DIR" "$UNIRIG_PYTHON" - <<'PY'
 import importlib
+import os
+import sys
 import torch
+import huggingface_hub
+
+expected_prefix = os.path.abspath(os.path.dirname(os.path.dirname(os.environ["UNIRIG_PYTHON"])))
+assert os.path.abspath(sys.prefix) == expected_prefix, (sys.executable, sys.prefix, expected_prefix)
 assert torch.cuda.is_available(), "CUDA no disponible en el entorno UniRig"
 assert torch.cuda.get_device_capability(0)[0] < 10, "El entorno SDPA de este paquete no cubre Blackwell"
+print("UniRig Python verificado:", sys.executable, "| prefix:", sys.prefix)
+print("huggingface_hub:", huggingface_hub.__version__)
 for module in ("bpy", "spconv.pytorch", "torch_scatter", "torch_cluster", "transformers", "lightning", "wandb", "src.inference.merge"):
     importlib.import_module(module)
     print("import correcto UniRig:", module)
@@ -330,6 +381,7 @@ from flash_attn.modules.mha import MHA
 print("fallback de atención:", MHA.__module__)
 print("UniRig PyTorch:", torch.__version__, "CUDA:", torch.version.cuda, "GPU:", torch.cuda.get_device_name(0))
 PY
+  fi
   local out
   out="$("$BLENDER_DIR/blender" --background --factory-startup --python-expr \
     "import bpy; bpy.ops.preferences.addon_enable(module='io_scene_fbx'); assert hasattr(bpy.ops.export_scene, 'fbx'); print('BLENDER-FBX-OK', bpy.app.version_string)" 2>&1)" \
@@ -350,21 +402,36 @@ summary() {
 
 main() {
   case "${1:-}" in -h|--help) usage; return 0 ;; esac
+  INSTALL_MODE="all"
+  if [ "$#" -eq 2 ] && [ "$1" = "--mode" ]; then
+    INSTALL_MODE="$2"
+  elif [ "$#" -ne 0 ]; then
+    die "Uso: setup_colab.sh [--mode all|trellis|unirig]"
+  fi
+  case "$INSTALL_MODE" in
+    all|trellis|unirig) ;;
+    *) die "Modo no válido: $INSTALL_MODE (usa all, trellis o unirig)." ;;
+  esac
   preflight
   write_env_file
   # shellcheck disable=SC1090
   source "$ENV_FILE"
   step "Paquetes del sistema y compilador GCC 12" phase_apt
   step "Toolkit CUDA 12.1 para extensiones nativas" phase_cuda
-  step "Entornos Python 3.10/3.11 aislados" phase_python
-  step "PyTorch 2.4.0 + CUDA 12.1 (TRELLIS)" phase_trellis_torch
-  step "Dependencias base TRELLIS y xformers" phase_trellis_deps
-  step "Compilar diff-gaussian-rasterization sin build isolation" phase_rasterizer
-  step "Compilar nvdiffrast sin build isolation" phase_nvdiffrast
-  step "Descargar código oficial TRELLIS" phase_trellis
-  step "Dependencias UniRig + ruedas PyG + checkpoint remoto bajo demanda" phase_unirig
+  step "Entornos Python aislados (modo $INSTALL_MODE)" phase_python
+  if [ "$INSTALL_MODE" != "unirig" ]; then
+    step "PyTorch 2.4.0 + CUDA 12.1 (TRELLIS)" phase_trellis_torch
+    step "Dependencias base TRELLIS y xformers" phase_trellis_deps
+    step "Kaolin 0.17.0 en el entorno TRELLIS" phase_kaolin
+    step "Compilar diff-gaussian-rasterization sin build isolation" phase_rasterizer
+    step "Compilar nvdiffrast sin build isolation" phase_nvdiffrast
+    step "Descargar código oficial TRELLIS" phase_trellis
+  fi
+  if [ "$INSTALL_MODE" != "trellis" ]; then
+    step "Dependencias UniRig + ruedas PyG + checkpoint remoto bajo demanda" phase_unirig
+  fi
   step "Descargar Blender ${BLENDER_VERSION} para FBX" phase_blender
-  step --show "Verificar CUDA, imports, fallback SDPA y exportador FBX" phase_verify
+  step --show "Verificar CUDA, entornos Python, Kaolin, Hugging Face y Blender" phase_verify
   summary
 }
 

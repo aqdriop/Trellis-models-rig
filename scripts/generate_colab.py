@@ -25,6 +25,23 @@ if str(PROJECT_ROOT) not in sys.path:
 from rigging import auto_rig_glb, export_fbx  # noqa: E402
 
 OFFICIAL_TRELLIS_MODEL = "microsoft/TRELLIS-image-large"
+QUALITY_PROFILES = {
+    # `simplify` más cerca de 1 conserva más geometría; cada perfil puede bajar
+    # una vez los pasos y la textura si la T4 no dispone de VRAM suficiente.
+    "rapido": {"steps": 8, "texture_size": 512, "simplify": 0.75},
+    "equilibrado": {"steps": 12, "texture_size": 1024, "simplify": 0.95},
+    "alta_calidad": {"steps": 16, "texture_size": 2048, "simplify": 0.99},
+}
+
+
+def resolve_quality_profile(profile: str) -> dict[str, Any]:
+    try:
+        values = QUALITY_PROFILES[profile]
+    except KeyError as exc:
+        raise ValueError(
+            "profile debe ser rapido, equilibrado o alta_calidad."
+        ) from exc
+    return dict(values)
 
 
 def _is_oom(exc: BaseException, torch: Any) -> bool:
@@ -60,7 +77,8 @@ def _write_archive(output_dir: Path, archive_path: Path, manifest: dict[str, Any
         "Resultados de TRELLIS / UniRig\n\n"
         "- *_trellis.glb: malla texturizada sin rig.\n"
         "- *_rigged.glb y *_rigged.fbx: solo si UniRig terminó y se verificaron sus archivos.\n"
-        "- *_static.fbx: FBX sin esqueleto, si el rig no se solicitó o no pudo terminar.\n\n"
+        "- *_static.fbx: FBX sin esqueleto, si el rig no se solicitó o no pudo terminar.\n"
+        "- UniRig predice un esqueleto genérico; no se convierte ni se certifica como Roblox R15.\n\n"
         "Consulta manifest.json para ver el estado de cada imagen. El FBX copia/embebe las texturas "
         "mediante el exportador de Blender; GLB mantiene los materiales en el propio archivo.\n",
         encoding="utf-8",
@@ -127,26 +145,28 @@ def _load_runtime(model_name: str):
     return torch, pipeline, postprocessing_utils, device_name, total_bytes
 
 
-def _run_pipeline(pipeline: Any, image: Image.Image, *, seed: int, torch: Any, name: str):
+def _run_pipeline(pipeline: Any, image: Image.Image, *, seed: int, torch: Any, name: str, steps: int = 12):
     prepared = pipeline.preprocess_image(image)
     last_error: Optional[BaseException] = None
-    for attempt, steps in enumerate((12, 8), start=1):
+    retry_steps = max(6, int(steps * 2 / 3))
+    step_counts = (int(steps), retry_steps) if retry_steps < int(steps) else (int(steps),)
+    for attempt, current_steps in enumerate(step_counts, start=1):
         try:
-            print(f"[{name}] Generación TRELLIS: pasos {steps}/ {steps}, seed {seed}.", flush=True)
+            print(f"[{name}] Generación TRELLIS: pasos {current_steps}/{current_steps}, seed {seed}.", flush=True)
             return pipeline.run(
                 prepared,
                 seed=int(seed),
                 formats=["gaussian", "mesh"],
                 preprocess_image=False,
-                sparse_structure_sampler_params={"steps": steps, "cfg_strength": 7.5},
-                slat_sampler_params={"steps": steps, "cfg_strength": 3.0},
+                sparse_structure_sampler_params={"steps": current_steps, "cfg_strength": 7.5},
+                slat_sampler_params={"steps": current_steps, "cfg_strength": 3.0},
             )
         except Exception as exc:
             last_error = exc
-            if not _is_oom(exc, torch) or attempt == 2:
+            if not _is_oom(exc, torch) or attempt == len(step_counts):
                 raise
             print(
-                f"[{name}] CUDA OOM con 12 pasos; se limpia la memoria y se reintenta una sola vez con 8 pasos.",
+                f"[{name}] CUDA OOM con {current_steps} pasos; se limpia la memoria y se reintenta con {step_counts[attempt]} pasos.",
                 flush=True,
             )
             _clear_cuda(torch, pipeline)
@@ -207,10 +227,15 @@ def generate_batch(
     *,
     model_name: str = OFFICIAL_TRELLIS_MODEL,
     seed: int = 0,
-    texture_size: int = 1024,
-    simplify: float = 0.95,
+    profile: str = "equilibrado",
+    texture_size: Optional[int] = None,
+    simplify: Optional[float] = None,
     auto_rigging: bool = True,
     keep_unirig_work: bool = False,
+    export_profile: str = "standard",
+    smooth_normals: bool = False,
+    export_target_height: Optional[float] = None,
+    export_decimate_ratio: Optional[float] = None,
 ) -> tuple[Path, dict[str, Any]]:
     if not inputs:
         raise ValueError("Selecciona al menos una imagen.")
@@ -219,10 +244,16 @@ def generate_batch(
             "Esta ruta fija los pesos oficiales microsoft/TRELLIS-image-large. "
             "TRELLIS.2-4B requiere oficialmente al menos 24 GB y no se selecciona para T4."
         )
+    settings = resolve_quality_profile(profile)
+    texture_size = int(settings["texture_size"] if texture_size is None else texture_size)
+    simplify = float(settings["simplify"] if simplify is None else simplify)
+    steps = int(settings["steps"])
     if texture_size not in (512, 1024, 2048):
         raise ValueError("texture_size debe ser 512, 1024 o 2048.")
-    if not 0.5 <= float(simplify) <= 0.99:
+    if not 0.5 <= simplify <= 0.99:
         raise ValueError("simplify debe estar entre 0.50 y 0.99.")
+    if export_profile not in {"standard", "roblox"}:
+        raise ValueError("export_profile debe ser standard o roblox.")
     from PIL import Image
 
     source_paths = [Path(path).expanduser().resolve() for path in inputs]
@@ -238,8 +269,13 @@ def generate_batch(
         "model": model_name,
         "official_weights": model_name == OFFICIAL_TRELLIS_MODEL,
         "seed_base": int(seed),
+        "quality_profile": profile,
+        "steps_requested": steps,
         "texture_size_requested": int(texture_size),
         "simplify": float(simplify),
+        "export_profile": export_profile,
+        "smooth_normals": bool(smooth_normals),
+        "roblox_profile_note": "UniRig produce un esqueleto genérico; no se convierte ni se certifica como R15.",
         "auto_rigging_requested": bool(auto_rigging),
         "items": [],
         "runtime_validation": "No se afirma una validación en GPU física; el proceso registra el dispositivo detectado.",
@@ -278,6 +314,7 @@ def generate_batch(
                     seed=seed_for_item,
                     torch=torch,
                     name=label,
+                    steps=steps,
                 )
                 gaussian = outputs["gaussian"][0]
                 mesh = outputs["mesh"][0]
@@ -323,7 +360,14 @@ def generate_batch(
                 fbx_suffix = "_rigged.fbx" if final_glb != unrigged_glb else "_static.fbx"
                 fbx_path = output / f"{label}{fbx_suffix}"
                 try:
-                    export_fbx(final_glb, fbx_path)
+                    export_fbx(
+                        final_glb,
+                        fbx_path,
+                        profile=export_profile,
+                        smooth_normals=smooth_normals,
+                        target_height=export_target_height,
+                        decimate_ratio=export_decimate_ratio,
+                    )
                     item["files"].append(fbx_path.name)
                     item["fbx_status"] = "ok: Blender; texturas copiadas/embebidas"
                 except Exception as exc:
@@ -387,9 +431,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--model", default=OFFICIAL_TRELLIS_MODEL)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--texture-size", type=int, choices=(512, 1024, 2048), default=1024)
-    parser.add_argument("--simplify", type=float, default=0.95)
-    parser.add_argument("--auto-rig", action="store_true", help="Predice esqueleto y skinning con UniRig")
+    parser.add_argument("--profile", choices=tuple(QUALITY_PROFILES), default="equilibrado")
+    parser.add_argument("--texture-size", type=int, choices=(512, 1024, 2048), default=None)
+    parser.add_argument("--simplify", type=float, default=None)
+    parser.add_argument("--export-profile", choices=("standard", "roblox"), default="standard")
+    parser.add_argument("--smooth-normals", action="store_true", help="Suaviza solo las normales; no mueve vértices")
+    parser.add_argument("--export-target-height", type=float, default=None)
+    parser.add_argument("--export-decimate-ratio", type=float, default=None)
+    parser.add_argument("--auto-rig", action="store_true", help="Predice esqueleto genérico y skinning con UniRig")
     parser.add_argument("--keep-unirig-work", action="store_true", help="Conserva intermedios de UniRig para depurar")
     args = parser.parse_args(argv)
     try:
@@ -398,10 +447,15 @@ def main(argv: Optional[list[str]] = None) -> int:
             args.output_dir,
             model_name=args.model,
             seed=args.seed,
+            profile=args.profile,
             texture_size=args.texture_size,
             simplify=args.simplify,
             auto_rigging=args.auto_rig,
             keep_unirig_work=args.keep_unirig_work,
+            export_profile=args.export_profile,
+            smooth_normals=args.smooth_normals,
+            export_target_height=args.export_target_height,
+            export_decimate_ratio=args.export_decimate_ratio,
         )
     except Exception as exc:
         print(f"Error de generación: {type(exc).__name__}: {exc}", file=sys.stderr)

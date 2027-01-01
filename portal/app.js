@@ -16,6 +16,7 @@
     'requirements-unirig.txt': 'dependencias Python de UniRig',
     'generate_colab.py': 'generación por lotes y ZIP',
     'rig_unirig.py': 'predicción y merge UniRig',
+    'rig_model_colab.py': 'rigging independiente de GLB/FBX existentes',
     'export_fbx.py': 'exportación FBX con Blender'
   };
 
