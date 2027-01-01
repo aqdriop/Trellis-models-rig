@@ -58,13 +58,15 @@ class NotebookStructureTests(unittest.TestCase):
             self.assertEqual(cell["outputs"], [], cell["id"])
             self.assertIsNone(cell["execution_count"], cell["id"])
 
-    def test_requests_a_gpu_runtime_and_describes_t4_limits(self):
-        self.assertEqual(self.notebook["metadata"]["accelerator"], "GPU")
+    def test_gpu_is_optional_and_colab_t4_limit_is_described(self):
+        self.assertNotIn("accelerator", self.notebook["metadata"])
+        self.assertNotIn("gpuType", self.notebook["metadata"].get("colab", {}))
         text = "\n".join(source_of(cell) for cell in self.cells if cell["cell_type"] == "markdown")
         self.assertIn("24 GB", text)
         self.assertIn("16 GB", text)
         self.assertIn("14,56 GiB", text)
-        self.assertIn("no se han ejecutado aquí", text)
+        self.assertIn("runtime CPU", text)
+        self.assertIn("no se ejecutaron en blender real", text.lower())
 
     def test_pinned_version_matches_the_bundle_version(self):
         build.validate_notebook(NOTEBOOK.read_bytes())
@@ -87,6 +89,9 @@ class NotebookStructureTests(unittest.TestCase):
         self.assertIn("PERSIST_TO_DRIVE = False", code)
         self.assertIn("QUALITY_PROFILE", code)
         self.assertIn("RIG_EXPORT_PROFILE", code)
+        self.assertIn("multiview", code)
+        self.assertIn("improve_textures.py", code)
+        self.assertIn('"--mode", "texture"', code)
         self.assertIn('"--mode", "unirig"', code)
         self.assertNotIn("gradio.live", code.lower())
         self.assertNotIn("share=true", code.lower())
@@ -100,11 +105,12 @@ class NotebookStructureTests(unittest.TestCase):
             for line in source_of(cell).splitlines()
             if line.startswith("#@title")
         ]
-        self.assertEqual(len(titles), 4)
+        self.assertEqual(len(titles), 5)
         self.assertTrue(titles[0].startswith("#@title 1 ·"))
         self.assertTrue(titles[1].startswith("#@title 2 ·"))
         self.assertTrue(titles[2].startswith("#@title 3 ·"))
         self.assertTrue(titles[3].startswith("#@title 4 ·"))
+        self.assertTrue(titles[4].startswith("#@title 5 ·"))
         self.assertIn("Generar modelos", SETUP_SCRIPT.read_text(encoding="utf-8"))
 
 
@@ -204,12 +210,17 @@ class NotebookExecutionTests(unittest.TestCase):
         self.assertTrue(namespace["RESULTS_DIR"].is_dir())
         self.assertEqual(cache_env, str(namespace["CACHE_ROOT"]))
         self.assertEqual(results_env, str(namespace["RESULTS_DIR"]))
+        self.assertEqual(namespace["UV_CACHE_DIR"], self.work / "uv-cache")
+        self.assertTrue(namespace["UV_CACHE_DIR"].is_dir())
 
-    def test_download_cell_requires_a_gpu(self):
+    def test_download_cell_allows_texture_only_on_cpu(self):
         namespace = {"__name__": "__main__"}
+        out = io.StringIO()
         with mock.patch("shutil.which", return_value=None):
-            with self.assertRaisesRegex(RuntimeError, "No se detectó nvidia-smi"):
-                self.run_cell("descargar-codigo", namespace)
+            self.run_cell("descargar-codigo", namespace, out)
+        self.assertTrue((namespace["REPO_DIR"] / "colab" / "setup_colab.sh").is_file())
+        self.assertIn("no se detectó gpu", out.getvalue().lower())
+        self.assertIn("celda 5", out.getvalue().lower())
 
     def test_rerunning_download_resets_only_checkout(self):
         namespace = self.prepared_namespace()
@@ -248,10 +259,14 @@ class NotebookExecutionTests(unittest.TestCase):
         self.assertEqual(len(namespace["input_paths"]), 2)
         self.assertTrue(namespace["zip_path"].is_file())
         self.assertEqual(downloaded, [namespace["zip_path"]])
-        self.assertEqual(len(run_calls), 1)
-        self.assertIn("--auto-rig", run_calls[0][0][2])
-        self.assertIn("generate_colab.py", run_calls[0][0][2])
-        self.assertNotIn("app.py", run_calls[0][0][2])
+        self.assertEqual(len(run_calls), 2)  # TRELLIS genera primero; finalizer corre UniRig/Blender después.
+        generation_command = run_calls[0][0][2]
+        finalization_command = run_calls[1][0][2]
+        self.assertIn("--generate-only", generation_command)
+        self.assertIn("generate_colab.py", generation_command)
+        self.assertIn("finalize_colab.py", finalization_command)
+        self.assertIn("--auto-rig", finalization_command)
+        self.assertNotIn("app.py", generation_command + finalization_command)
 
     def test_generate_cell_requires_installation(self):
         namespace = self.prepared_namespace()

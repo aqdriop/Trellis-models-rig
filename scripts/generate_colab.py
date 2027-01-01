@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import argparse
 import gc
+import hashlib
 import json
 import re
+import struct
 import sys
+import shutil
 import traceback
 import zipfile
 from pathlib import Path
@@ -26,11 +29,11 @@ from rigging import auto_rig_glb, export_fbx  # noqa: E402
 
 OFFICIAL_TRELLIS_MODEL = "microsoft/TRELLIS-image-large"
 QUALITY_PROFILES = {
-    # `simplify` más cerca de 1 conserva más geometría; cada perfil puede bajar
-    # una vez los pasos y la textura si la T4 no dispone de VRAM suficiente.
+    # TRELLIS interpreta simplify como la fracción de caras ELIMINADAS, no conservadas.
+    # Los perfiles de más calidad usan un valor menor y dejan más geometría.
     "rapido": {"steps": 8, "texture_size": 512, "simplify": 0.75},
-    "equilibrado": {"steps": 12, "texture_size": 1024, "simplify": 0.95},
-    "alta_calidad": {"steps": 16, "texture_size": 2048, "simplify": 0.99},
+    "equilibrado": {"steps": 12, "texture_size": 1024, "simplify": 0.35},
+    "alta_calidad": {"steps": 16, "texture_size": 2048, "simplify": 0.05},
 }
 
 
@@ -69,9 +72,50 @@ def _safe_stem(path: Path) -> str:
     return name[:80] or "modelo"
 
 
-def _write_archive(output_dir: Path, archive_path: Path, manifest: dict[str, Any]) -> Path:
+def _write_manifest(output_dir: Path, manifest: dict[str, Any]) -> Path:
     manifest_path = output_dir / "manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    temporary = manifest_path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    temporary.replace(manifest_path)
+    return manifest_path
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _is_complete_glb(path: Path) -> bool:
+    """Fast container check used before resuming from a persisted GLB."""
+    try:
+        size = path.stat().st_size
+        if size < 20:
+            return False
+        with path.open("rb") as handle:
+            header = handle.read(12)
+        magic, version, declared_length = struct.unpack("<4sII", header)
+        return magic == b"glTF" and version == 2 and declared_length == size
+    except (OSError, struct.error):
+        return False
+
+
+def _upsert_item(manifest: dict[str, Any], item: dict[str, Any]) -> None:
+    key = (item.get("input_index"), item.get("input_name"), item.get("input_sha256"))
+    items = manifest.setdefault("items", [])
+    for index, existing in enumerate(items):
+        if isinstance(existing, dict) and (
+            existing.get("input_index"), existing.get("input_name"), existing.get("input_sha256")
+        ) == key:
+            items[index] = item
+            return
+    items.append(item)
+
+
+def _write_archive(output_dir: Path, archive_path: Path, manifest: dict[str, Any]) -> Path:
+    _write_manifest(output_dir, manifest)
     readme = output_dir / "LEEME_RESULTADOS.txt"
     readme.write_text(
         "Resultados de TRELLIS / UniRig\n\n"
@@ -148,7 +192,7 @@ def _load_runtime(model_name: str):
 def _run_pipeline(pipeline: Any, image: Image.Image, *, seed: int, torch: Any, name: str, steps: int = 12):
     prepared = pipeline.preprocess_image(image)
     last_error: Optional[BaseException] = None
-    retry_steps = max(6, int(steps * 2 / 3))
+    retry_steps = max(1, int(steps * 2 / 3))
     step_counts = (int(steps), retry_steps) if retry_steps < int(steps) else (int(steps),)
     for attempt, current_steps in enumerate(step_counts, start=1):
         try:
@@ -205,8 +249,8 @@ def _export_glb_with_retry(
                 verbose=False,
             )
             glb.export(str(target))
-            if not target.is_file() or target.stat().st_size == 0:
-                raise RuntimeError("TRELLIS terminó la conversión sin crear el GLB.")
+            if not _is_complete_glb(target):
+                raise RuntimeError("TRELLIS terminó sin crear un contenedor GLB 2.0 completo.")
             return size
         except Exception as exc:
             last_error = exc
@@ -228,6 +272,7 @@ def generate_batch(
     model_name: str = OFFICIAL_TRELLIS_MODEL,
     seed: int = 0,
     profile: str = "equilibrado",
+    steps: Optional[int] = None,
     texture_size: Optional[int] = None,
     simplify: Optional[float] = None,
     auto_rigging: bool = True,
@@ -247,11 +292,13 @@ def generate_batch(
     settings = resolve_quality_profile(profile)
     texture_size = int(settings["texture_size"] if texture_size is None else texture_size)
     simplify = float(settings["simplify"] if simplify is None else simplify)
-    steps = int(settings["steps"])
-    if texture_size not in (512, 1024, 2048):
-        raise ValueError("texture_size debe ser 512, 1024 o 2048.")
-    if not 0.5 <= simplify <= 0.99:
-        raise ValueError("simplify debe estar entre 0.50 y 0.99.")
+    steps = int(settings["steps"] if steps is None else steps)
+    if texture_size not in (512, 1024, 2048, 4096):
+        raise ValueError("texture_size debe ser 512, 1024, 2048 o 4096.")
+    if not 1 <= steps <= 64:
+        raise ValueError("steps debe estar entre 1 y 64.")
+    if not 0.0 <= simplify <= 0.95:
+        raise ValueError("simplify es la fracción de caras eliminadas y debe estar entre 0.00 y 0.95.")
     if export_profile not in {"standard", "roblox"}:
         raise ValueError("export_profile debe ser standard o roblox.")
     from PIL import Image
@@ -272,7 +319,8 @@ def generate_batch(
         "quality_profile": profile,
         "steps_requested": steps,
         "texture_size_requested": int(texture_size),
-        "simplify": float(simplify),
+        "simplify_removal_ratio": float(simplify),
+        "simplify_retained_ratio": float(1.0 - simplify),
         "export_profile": export_profile,
         "smooth_normals": bool(smooth_normals),
         "roblox_profile_note": "UniRig produce un esqueleto genérico; no se convierte ni se certifica como R15.",
@@ -425,6 +473,226 @@ def generate_batch(
     return archive_path, run_manifest
 
 
+def generate_only_batch(
+    inputs: list[str | Path],
+    output_dir: str | Path,
+    *,
+    model_name: str = OFFICIAL_TRELLIS_MODEL,
+    seed: int = 0,
+    profile: str = "equilibrado",
+    steps: Optional[int] = None,
+    texture_size: Optional[int] = None,
+    simplify: Optional[float] = None,
+    resume: bool = False,
+) -> tuple[Path, dict[str, Any]]:
+    """Genera y persiste GLB intermedios; termina el proceso TRELLIS antes de rig/export.
+
+    ``resume=True`` reutiliza solamente los GLB cuyo SHA-256 de entrada y firma de
+    parámetros coincidan, de modo que un OOM/SIGKILL posterior no obliga a regenerarlos.
+    """
+    if not inputs:
+        raise ValueError("Selecciona al menos una imagen.")
+    if model_name != OFFICIAL_TRELLIS_MODEL:
+        raise ValueError("Solo se admite el checkpoint oficial microsoft/TRELLIS-image-large.")
+    settings = resolve_quality_profile(profile)
+    steps = int(settings["steps"] if steps is None else steps)
+    texture_size = int(settings["texture_size"] if texture_size is None else texture_size)
+    simplify = float(settings["simplify"] if simplify is None else simplify)
+    if not 1 <= steps <= 64:
+        raise ValueError("steps debe estar entre 1 y 64.")
+    if texture_size not in (512, 1024, 2048, 4096):
+        raise ValueError("texture_size debe ser 512, 1024, 2048 o 4096.")
+    if not 0.0 <= simplify <= 0.95:
+        raise ValueError("simplify es la fracción de caras eliminadas y debe estar entre 0.00 y 0.95.")
+
+    from PIL import Image
+
+    source_paths = [Path(path).expanduser().resolve() for path in inputs]
+    for path in source_paths:
+        if not path.is_file() or path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}:
+            raise ValueError(f"La entrada debe ser una imagen existente PNG/JPG/WEBP/BMP: {path}")
+    output = Path(output_dir).expanduser().resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    manifest_path = output / "manifest.json"
+    previous: dict[str, Any] = {}
+    if resume and manifest_path.is_file():
+        try:
+            previous = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"No se puede reanudar: manifest.json no es legible ({exc}).") from exc
+    if resume and not isinstance(previous, dict):
+        raise ValueError("No se puede reanudar: la raíz de manifest.json debe ser un objeto JSON.")
+    raw_previous_items = previous.get("items", []) if resume else []
+    if resume and not isinstance(raw_previous_items, list):
+        raise ValueError("No se puede reanudar: manifest.json debe contener una lista items.")
+    previous_items = list(raw_previous_items)
+    source_records = [
+        (index, source, _sha256(source))
+        for index, source in enumerate(source_paths, start=1)
+    ]
+    source_image_dir = output / "input_images"
+    source_image_dir.mkdir(parents=True, exist_ok=True)
+    source_image_files = {}
+    for index, source, digest in source_records:
+        label = f"{index:02d}_{_safe_stem(source)}"
+        stored_source = source_image_dir / f"{label}{source.suffix.lower()}"
+        if source.resolve() != stored_source.resolve():
+            shutil.copy2(source, stored_source)
+        source_image_files[(index, source.name, digest)] = stored_source.relative_to(output).as_posix()
+    current_keys = {(index, source.name, digest) for index, source, digest in source_records}
+    previous_items = [
+        item for item in previous_items
+        if isinstance(item, dict)
+        and (item.get("input_index"), item.get("input_name"), item.get("input_sha256")) in current_keys
+    ]
+    for item in previous_items:
+        key = (item.get("input_index"), item.get("input_name"), item.get("input_sha256"))
+        if key in source_image_files:
+            item["source_image_file"] = source_image_files[key]
+    run_manifest: dict[str, Any] = {
+        "model": model_name,
+        "official_weights": True,
+        "seed_base": int(seed),
+        "quality_profile": profile,
+        "steps_requested": steps,
+        "texture_size_requested": texture_size,
+        "simplify_removal_ratio": simplify,
+        "simplify_retained_ratio": 1.0 - simplify,
+        "pipeline_mode": "generación TRELLIS aislada; rigging/export en procesos posteriores",
+        "resume_requested": bool(resume),
+        "runtime_validation": "Cada dispositivo se registra en la salida; no se infiere validación física a partir de este manifest.",
+        "items": previous_items,
+    }
+    signature_data = {
+        "model": model_name,
+        "seed_base": int(seed),
+        "profile": profile,
+        "steps": steps,
+        "texture_size": texture_size,
+        "simplify_removal_ratio": simplify,
+    }
+    signature = hashlib.sha256(json.dumps(signature_data, sort_keys=True).encode()).hexdigest()
+    pending: list[tuple[int, Path, str, str]] = []
+    for index, source, digest in source_records:
+        prior = next(
+            (
+                item for item in previous_items
+                if item.get("input_index") == index and item.get("input_name") == source.name
+                and item.get("input_sha256") == digest
+                and item.get("generation_signature") == signature and item.get("generation_status") == "ok"
+                and _is_complete_glb(output / str(item.get("trellis_glb", "")))
+            ),
+            None,
+        )
+        if prior is not None:
+            print(f"[{source.name}] Se reutiliza GLB generado previamente (resume).", flush=True)
+            continue
+        label = f"{index:02d}_{_safe_stem(source)}"
+        pending.append((index, source, digest, label))
+    for index, source, digest, _label in pending:
+        _upsert_item(run_manifest, {
+            "input_index": index,
+            "input_name": source.name,
+            "input_sha256": digest,
+            "seed": int(seed) + index - 1,
+            "generation_signature": signature,
+            "source_image_file": source_image_files[(index, source.name, digest)],
+            "generation_status": "pendiente: TRELLIS todavía no ha producido un GLB completo",
+            "rigging_status": "no iniciado",
+            "fbx_status": "no iniciado",
+            "files": [source_image_files[(index, source.name, digest)]],
+        })
+    _write_manifest(output, run_manifest)
+
+    if pending:
+        torch, pipeline, postprocessing_utils, device_name, total_bytes = _load_runtime(model_name)
+        run_manifest["gpu"] = device_name
+        run_manifest["gpu_vram_gib"] = round(total_bytes / (1024**3), 3)
+        run_manifest["backend"] = "TRELLIS original"
+        fill_holes = total_bytes >= 24 * 1024**3
+        if total_bytes < 24 * 1024**3:
+            print("Modo T4 conservador: se omite el relleno GPU intensivo de agujeros.", flush=True)
+        try:
+            for position, (index, source, digest, label) in enumerate(pending):
+                item: dict[str, Any] = {
+                    "input_index": index,
+                    "input_name": source.name,
+                    "input_sha256": digest,
+                    "seed": int(seed) + index - 1,
+                    "generation_signature": signature,
+                    "source_image_file": source_image_files[(index, source.name, digest)],
+                    "generation_status": "pendiente",
+                    "rigging_status": "pendiente en proceso separado",
+                    "fbx_status": "pendiente en proceso separado",
+                    "files": [],
+                }
+                outputs = gaussian = mesh = image = None
+                try:
+                    with Image.open(source) as opened:
+                        opened.load()
+                        image = opened.copy()
+                    outputs = _run_pipeline(
+                        pipeline, image, seed=item["seed"], torch=torch, name=label, steps=steps
+                    )
+                    gaussian = outputs["gaussian"][0]
+                    mesh = outputs["mesh"][0]
+                    _clear_cuda(torch, pipeline)
+                    glb_path = output / f"{label}_trellis.glb"
+                    actual_texture = _export_glb_with_retry(
+                        postprocessing_utils,
+                        gaussian,
+                        mesh,
+                        glb_path,
+                        simplify=simplify,
+                        texture_size=texture_size,
+                        fill_holes=fill_holes,
+                        torch=torch,
+                    )
+                    item.update({
+                        "generation_status": "ok",
+                        "texture_size_used": actual_texture,
+                        "trellis_glb": glb_path.name,
+                        "files": [glb_path.name, source_image_files[(index, source.name, digest)]],
+                    })
+                    print(f"[{label}] GLB intermedio guardado en {glb_path}.", flush=True)
+                except Exception as exc:
+                    item["generation_status"] = f"falló: {type(exc).__name__}: {exc}"
+                    traceback.print_exc()
+                finally:
+                    del gaussian, mesh, outputs, image
+                    _clear_cuda(torch, pipeline)
+                _upsert_item(run_manifest, item)
+                _write_manifest(output, run_manifest)
+                if position + 1 < len(pending):
+                    try:
+                        pipeline.cuda()
+                    except Exception as exc:
+                        reason = f"falló al reservar GPU para la siguiente imagen: {type(exc).__name__}: {exc}"
+                        for rest_index, rest_source, rest_digest, _rest_label in pending[position + 1:]:
+                            _upsert_item(run_manifest, {
+                                "input_index": rest_index,
+                                "input_name": rest_source.name,
+                                "input_sha256": rest_digest,
+                                "seed": int(seed) + rest_index - 1,
+                                "generation_signature": signature,
+                                "generation_status": reason,
+                                "rigging_status": "no iniciado",
+                                "fbx_status": "no iniciado",
+                                "files": [],
+                            })
+                        _write_manifest(output, run_manifest)
+                        break
+        finally:
+            _clear_cuda(torch, pipeline)
+            del pipeline
+            gc.collect()
+
+    archive_path = output.parent / f"{output.name}.zip"
+    _write_archive(output, archive_path, run_manifest)
+    print(f"Paquete de intermedios: {archive_path}", flush=True)
+    return archive_path, run_manifest
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", nargs="+", required=True, help="Una o varias imágenes locales")
@@ -432,22 +700,41 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--model", default=OFFICIAL_TRELLIS_MODEL)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--profile", choices=tuple(QUALITY_PROFILES), default="equilibrado")
-    parser.add_argument("--texture-size", type=int, choices=(512, 1024, 2048), default=None)
-    parser.add_argument("--simplify", type=float, default=None)
+    parser.add_argument("--steps", type=int, default=None, help="Pasos de muestreo, 1–64; por defecto, el perfil")
+    parser.add_argument("--texture-size", type=int, choices=(512, 1024, 2048, 4096), default=None)
+    parser.add_argument("--simplify", type=float, default=None, help="Fracción de caras que TRELLIS elimina: 0 conserva; valores altos simplifican más")
     parser.add_argument("--export-profile", choices=("standard", "roblox"), default="standard")
     parser.add_argument("--smooth-normals", action="store_true", help="Suaviza solo las normales; no mueve vértices")
     parser.add_argument("--export-target-height", type=float, default=None)
     parser.add_argument("--export-decimate-ratio", type=float, default=None)
     parser.add_argument("--auto-rig", action="store_true", help="Predice esqueleto genérico y skinning con UniRig")
     parser.add_argument("--keep-unirig-work", action="store_true", help="Conserva intermedios de UniRig para depurar")
+    parser.add_argument("--generate-only", action="store_true", help="Guarda GLB/manifest y termina antes de UniRig o Blender")
+    parser.add_argument("--resume", action="store_true", help="Reutiliza los GLB completos del mismo run y parámetros")
     args = parser.parse_args(argv)
     try:
+        if args.generate_only:
+            archive, manifest = generate_only_batch(
+                args.input,
+                args.output_dir,
+                model_name=args.model,
+                seed=args.seed,
+                profile=args.profile,
+                steps=args.steps,
+                texture_size=args.texture_size,
+                simplify=args.simplify,
+                resume=args.resume,
+            )
+            print(f"ZIP de intermedios: {archive}")
+            print(f"Entradas registradas: {len(manifest['items'])}")
+            return 0
         archive, manifest = generate_batch(
             args.input,
             args.output_dir,
             model_name=args.model,
             seed=args.seed,
             profile=args.profile,
+            steps=args.steps,
             texture_size=args.texture_size,
             simplify=args.simplify,
             auto_rigging=args.auto_rig,

@@ -21,6 +21,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from rigging import auto_rig_glb, export_fbx  # noqa: E402
+from scripts.rig_unirig import _source_has_textures, summarize_rigged_glb  # noqa: E402
 
 SUPPORTED_INPUTS = {".glb", ".fbx"}
 
@@ -92,8 +93,22 @@ def rig_batch(
         }
         try:
             auto_rig_glb(source, rigged_glb, seed=int(seed) + index - 1, keep_work=keep_work)
-            item["rigging_status"] = "ok: UniRig, GLB verificado con skin y pesos"
+            requires_texture = _source_has_textures(source)
+            metrics = summarize_rigged_glb(rigged_glb, require_texture=requires_texture)
+            report_path = rigged_glb.with_name(rigged_glb.stem + ".rig_summary.json")
+            if report_path.is_file():
+                try:
+                    details = json.loads(report_path.read_text(encoding="utf-8"))
+                    metrics.update({key: details[key] for key in ("merge_method", "official_merge_fallback_reason", "spatial_correspondence", "deformation_checks") if key in details})
+                except (OSError, json.JSONDecodeError):
+                    pass
+            item["rigging_metrics"] = metrics
+            item["rigging_status"] = "ok: UniRig; bones/pesos/UV/texturas estructuralmente comprobados"
+            if metrics.get("unweighted_hand_or_digit_bones"):
+                item["hand_warning"] = "Huesos de mano/dedos sin influencia: " + ", ".join(metrics["unweighted_hand_or_digit_bones"])
             item["files"].append(rigged_glb.name)
+            if report_path.is_file():
+                item["files"].append(report_path.name)
         except Exception as exc:  # cada modelo deja su estado; los demás siguen
             item["rigging_status"] = f"falló: {type(exc).__name__}: {exc}"
             item["export_status"] = "no iniciado"
