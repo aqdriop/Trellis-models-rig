@@ -217,7 +217,7 @@ class SetupScriptTests(unittest.TestCase):
         self.assertEqual(values["TRELLIS_RESULTS_DIR"], str(self.work / "trellis-results"))
         self.assertEqual(values["HF_HOME"], str(self.work / "trellis-cache" / "huggingface"))
         self.assertEqual(values["TORCH_HOME"], str(self.work / "trellis-cache" / "torch"))
-        self.assertEqual(values["UV_CACHE_DIR"], str(self.work / "trellis-cache" / "uv"))
+        self.assertEqual(values["UV_CACHE_DIR"], str(self.work / "uv-cache"))
         self.assertNotIn("GRADIO_SHARE", env_file.read_text(encoding="utf-8"))
 
     def test_step_reports_success_and_shows_log_on_request(self):
@@ -237,7 +237,8 @@ class SetupScriptTests(unittest.TestCase):
         self.assertIn("boom", bad.stderr)
 
     def stub_every_phase(self):
-        return "\n".join("%s() { touch \"%s/ran_%s\"; }" % (phase, self.work, phase) for phase in PHASES)
+        phases = PHASES + ["phase_apt_texture", "phase_verify_texture"]
+        return "\n".join("%s() { touch \"%s/ran_%s\"; }" % (phase, self.work, phase) for phase in phases)
 
     def test_main_runs_every_phase_in_order(self):
         self.fake_nvidia_smi("Tesla T4, 15360, 7.5")
@@ -252,6 +253,13 @@ class SetupScriptTests(unittest.TestCase):
         self.assertIn("Instalación y comprobaciones de dependencias completadas", result.stdout)
         self.assertTrue((self.work / "trellis_colab_env.sh").is_file())
 
+    def test_unirig_skin_stage_uses_raw_data_name_and_blender_fallback_script(self):
+        source = (ROOT / "scripts" / "rig_unirig.py").read_text(encoding="utf-8")
+        self.assertIn('"--data_name",\n                "raw_data.npz"', source)
+        self.assertIn("merge_unirig_blender.py", source)
+        self.assertIn("--max-distance-ratio", source)
+        self.assertTrue((ROOT / "scripts" / "merge_unirig_blender.py").is_file())
+
     def test_unirig_mode_skips_trellis_and_does_not_create_its_venv(self):
         self.fake_nvidia_smi("Tesla T4, 15360, 7.5")
         result = self.bash(self.stub_every_phase() + "\nmain --mode unirig")
@@ -260,6 +268,16 @@ class SetupScriptTests(unittest.TestCase):
             self.assertFalse((self.work / ("ran_" + phase)).exists(), phase)
         self.assertTrue((self.work / "ran_phase_unirig").exists())
         self.assertIn("Entornos Python aislados (modo unirig)", result.stdout)
+
+    def test_texture_mode_needs_no_gpu_cuda_trellis_or_unirig(self):
+        result = self.bash(self.stub_every_phase() + "\nmain --mode texture")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("no requiere GPU, CUDA, TRELLIS ni UniRig", result.stdout)
+        self.assertTrue((self.work / "ran_phase_apt_texture").exists())
+        self.assertTrue((self.work / "ran_phase_blender").exists())
+        self.assertTrue((self.work / "ran_phase_verify_texture").exists())
+        for phase in ("phase_cuda", "phase_python", "phase_trellis", "phase_unirig", "phase_trellis_torch"):
+            self.assertFalse((self.work / ("ran_" + phase)).exists(), phase)
 
     def test_rejects_unknown_install_mode(self):
         result = self.bash("main --mode unknown")

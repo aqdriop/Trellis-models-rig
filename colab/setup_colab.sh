@@ -8,13 +8,15 @@
 # El notebook no lanza Gradio ni un servidor público. Reutiliza estos entornos para
 # generar varias imágenes sin reinstalar las dependencias.
 #
-# Modos: --mode all (default), --mode trellis o --mode unirig. El modo unirig no crea
-# ni instala TRELLIS y permite riggear modelos GLB/FBX ya existentes.
+# Modos: --mode all (default), trellis, unirig o texture. El modo texture instala solo
+# Blender para proyección CPU: no consulta GPU ni instala CUDA, TRELLIS o UniRig.
+# El modo unirig no instala TRELLIS y permite riggear modelos GLB/FBX existentes.
 # Variables opcionales:
 #   TRELLIS_COLAB_WORK       carpeta temporal de trabajo (por defecto /content)
 #   TRELLIS_COLAB_CUDA_HOME  toolkit CUDA 12.1 (por defecto /opt/cuda-12.1)
 #   TRELLIS_CACHE_ROOT       caché persistente (por defecto /content/trellis-cache)
 #   TRELLIS_RESULTS_DIR      resultados (por defecto /content/trellis-results)
+#   UV_CACHE_DIR             cache de uv en disco local (por defecto /content/uv-cache, no Drive)
 #   MAX_JOBS                 compilaciones paralelas (por defecto 2)
 #   TRELLIS_COLAB_HEARTBEAT  segundos entre mensajes de progreso (por defecto 30)
 
@@ -158,6 +160,19 @@ check_gpu() {
   fi
 }
 
+preflight_texture() {
+  [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ] \
+    || die "La fase de texturizado requiere Linux x86_64 (runtime de Google Colab)."
+  [ -n "$SYS_PY" ] || die "No se encontró python3 en el sistema."
+  mkdir -p "$WORK"
+  local free_kb
+  free_kb="$(df -Pk "$WORK" | awk 'NR==2 {print $4}')"
+  if [ -n "$free_kb" ] && [ "$free_kb" -lt $((8 * 1024 * 1024)) ]; then
+    warn "Quedan menos de 8 GB libres en $WORK; Blender puede necesitar espacio temporal para el bake."
+  fi
+  echo "Modo texturizado: no requiere GPU, CUDA, TRELLIS ni UniRig."
+}
+
 preflight() {
   [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ] \
     || die "Este instalador requiere Linux x86_64 (runtime de Google Colab)."
@@ -183,13 +198,16 @@ write_env_file() {
   mkdir -p "$WORK"
   local cache_root="${TRELLIS_CACHE_ROOT:-$WORK/trellis-cache}"
   local results_root="${TRELLIS_RESULTS_DIR:-$WORK/trellis-results}"
+  # Google Drive/FUSE no garantiza los file locks que uv requiere. Mantén los
+  # entornos en disco local y solo el cache de uv fuera de Drive.
+  local uv_cache="${UV_CACHE_DIR:-$WORK/uv-cache}"
   local preferred_venv="$TRELLIS_VENV"
   local env_path="$TRELLIS_VENV/bin:$UNIRIG_VENV/bin"
   if [ "$INSTALL_MODE" = "unirig" ]; then
     preferred_venv="$UNIRIG_VENV"
     env_path="$UNIRIG_VENV/bin:$TRELLIS_VENV/bin"
   fi
-  mkdir -p "$cache_root" "$results_root"
+  mkdir -p "$cache_root" "$results_root" "$uv_cache"
   cat >"$ENV_FILE" <<EOF
 # Generado por colab/setup_colab.sh.
 export VIRTUAL_ENV="$preferred_venv"
@@ -218,9 +236,17 @@ export HF_HUB_DISABLE_TELEMETRY=1
 export TOKENIZERS_PARALLELISM=false
 export PYTHONUNBUFFERED=1
 export UV_LINK_MODE=copy
-export UV_CACHE_DIR="${UV_CACHE_DIR:-$cache_root/uv}"
+export UV_CACHE_DIR="$uv_cache"
 export TRELLIS_RIG_WORK="${TRELLIS_RIG_WORK:-$WORK/trellis-rig-work}"
 EOF
+}
+
+phase_apt_texture() {
+  export DEBIAN_FRONTEND=noninteractive
+  $SUDO apt-get update -qq || echo "aviso: apt-get update devolvió un error; se continúa con el índice existente"
+  $SUDO apt-get install -y -qq --no-install-recommends \
+    curl wget xz-utils ca-certificates libxi6 libxxf86vm1 libxfixes3 \
+    libxrender1 libgl1 libsm6 libxkbcommon0 libegl1
 }
 
 phase_apt() {
@@ -338,6 +364,15 @@ phase_blender() {
   rm -f "$tarball"
 }
 
+phase_verify_texture() {
+  local out
+  out="$("$BLENDER_DIR/blender" --background --factory-startup --python-expr \
+    "import bpy; assert bpy.app.version >= (4, 0, 0); print('BLENDER-TEXTURE-CPU-OK', bpy.app.version_string)" 2>&1)" \
+    || { echo "$out" | tail -n 30; return 1; }
+  echo "$out" | grep -q "BLENDER-TEXTURE-CPU-OK" || { echo "$out" | tail -n 30; return 1; }
+  echo "  ok     Blender CPU textura $(echo "$out" | sed -n 's/.*BLENDER-TEXTURE-CPU-OK //p' | head -n 1)"
+}
+
 phase_verify() {
   if [ "$INSTALL_MODE" != "unirig" ]; then
     PYTHONPATH="$TRELLIS_DIR:$REPO_DIR" "$TRELLIS_PYTHON" - <<'PY'
@@ -406,16 +441,23 @@ main() {
   if [ "$#" -eq 2 ] && [ "$1" = "--mode" ]; then
     INSTALL_MODE="$2"
   elif [ "$#" -ne 0 ]; then
-    die "Uso: setup_colab.sh [--mode all|trellis|unirig]"
+    die "Uso: setup_colab.sh [--mode all|trellis|unirig|texture]"
   fi
   case "$INSTALL_MODE" in
-    all|trellis|unirig) ;;
-    *) die "Modo no válido: $INSTALL_MODE (usa all, trellis o unirig)." ;;
+    all|trellis|unirig|texture) ;;
+    *) die "Modo no válido: $INSTALL_MODE (usa all, trellis, unirig o texture)." ;;
   esac
-  preflight
+  if [ "$INSTALL_MODE" = "texture" ]; then preflight_texture; else preflight; fi
   write_env_file
   # shellcheck disable=SC1090
   source "$ENV_FILE"
+  if [ "$INSTALL_MODE" = "texture" ]; then
+    step "Bibliotecas de Blender para texturizado CPU" phase_apt_texture
+    step "Descargar Blender ${BLENDER_VERSION} para texturizado CPU" phase_blender
+    step --show "Verificar Blender para texturas sin GPU" phase_verify_texture
+    echo "Entorno listo: mejora GLB/FBX desde la celda de texturizado sin instalar TRELLIS ni UniRig."
+    return 0
+  fi
   step "Paquetes del sistema y compilador GCC 12" phase_apt
   step "Toolkit CUDA 12.1 para extensiones nativas" phase_cuda
   step "Entornos Python aislados (modo $INSTALL_MODE)" phase_python
